@@ -41,7 +41,8 @@
   | `messages.py` | 要求と応答の dataclass と JSON との変換（`ColumnInfo`・`TableInfo`・`ReadRequest`・`ReadResponse`・`CancelledResponse`・`CancelRequest`） | 使わない |
   | `reader.py` | `LargeTableReader` | 使う |
 
-  - `__all__` は `CancelRequest`・`CancelledResponse`・`ColumnInfo`・`ReadRequest`・`ReadResponse`・`TableInfo`。`LargeTableReader` は `from awesome_datatable_large.reader import LargeTableReader` で明示して import する。
+  - 2-3 で足したもの：`assets.py`（`STATIC_DIR = Path(__file__).parent / "static"`。polars を使わない）と `static/large_table.js`・`static/large_table.css`。`__init__.py` は `STATIC_DIR` も再 export する。
+  - `__all__` は `STATIC_DIR`・`CancelRequest`・`CancelledResponse`・`ColumnInfo`・`ReadRequest`・`ReadResponse`・`TableInfo`（`STATIC_DIR` は 2-3 で足した）。`LargeTableReader` は `from awesome_datatable_large.reader import LargeTableReader` で明示して import する。
   - 検査は `tests/test_large_imports.py`：AST で、パッケージ全体が標準ライブラリ・polars・Jinja2・`awesome_datatable` だけを import し、`reader.py`（と `reader/` の下）以外は polars と `awesome_datatable` を import しないことを調べ、別のプロセスで `import awesome_datatable_large` の後に `polars` と `awesome_datatable` が `sys.modules` に無いことを確かめる。
   - wheel の `packages` に `src/awesome_datatable_large` を足した（2-2）。
 - 実装の順：
@@ -174,8 +175,65 @@ JSON で受ける。部品が dataclass との変換を持つ。
   - `cancel` が `True` を返した読み出しは、必ず `CancelledResponse` を返す。`cancel` が読み出しを表から取って印を付けることと、`read` が結果（または例外）を受け取った後に印を見て表から外すことを同じロックの中で行い、結果を受け取った直後に `cancel` が来た競合では、どちらか先にロックを取ったほうに決める（PR #45 のレビューの指摘。`tests/test_large_reader.py` が `fetch` の直後に `cancel` を割り込ませて確かめる）。
   - 取り消した（または待つのをやめた）`InProcessQuery` は、polars が終わるまで別のスレッド（daemon）が `fetch_blocking()` で持ち、結果や例外は捨てる。
     - 理由：polars 2.0.0 では、実行中のクエリの `InProcessQuery` を捨てると、クエリが終わって結果を送るときに panic し（`exitable.rs` の `SendError`）、rayon がプロセスごと止める（2-2 で再現した。取り消しの有無によらない）。`tests/test_large_reader.py` が別のプロセスで、取り消した後にリーダーを捨ててもプロセスが落ちないことを確かめる。
-- JS は、新しい要求を出すときに古い `fetch` を `AbortController` で止め、`seq` が最新でない応答を捨てる（2-3）。
+- JS は、新しい要求を出すときに古い `fetch` を `AbortController` で止め、`seq` が最新でない応答を捨てる（2-3。「表の画面（2-3）」）。
 - それでも止まらない重い処理（並べ替えのキャッシュ作りなど）は、アプリが子プロセスを kill して止める。
+
+## 表の画面（2-3）
+
+`static/large_table.js`（ES モジュール）と `static/large_table.css`。polars を import しない側（`STATIC_DIR`）に置く。
+
+**入口とハンドル**
+
+- [auto] `export function mountLargeTable(root, options)` がハンドル `{ready, scrollToColumn, scrollToRow, cancel, destroy}` を返す。
+  - 理由：今の表は document に 1 回だけ購読する IIFE だが、大規模用の表はアプリが表ごとに作って壊すので、明示して作る形のほうが寿命を扱いやすい。ハンドルは列の索引（2-4）とアプリが使う。
+- [auto] `options` は `infoUrl`（GET → `TableInfo`）・`readUrl`（POST `ReadRequest` → `ReadResponse` か `CancelledResponse`）・`cancelUrl`（POST `CancelRequest`。応答の中身は読まない）の 3 つの URL で、すべて必須（無いと `TypeError`）。`POST` は `Content-Type: application/json`。
+  - 理由：HTTP の経路はアプリが決める。部品は URL だけを知る。2-5・2-6 で URL を足す。
+- `ready` は `TableInfo` の JSON で解決し、`infoUrl` が失敗すると拒否する。失敗は `.dt-large-status` に `Failed to load the table.` を出し、`console.error` を出す（`ready` を受けないアプリでも未処理の拒否にしない）。
+- `scrollToRow(row)` はその行を一番上に、`scrollToColumn(position)` はその列を行番号の列のすぐ右に出す（ほかの軸は変えない）。`cancel()` は実行中の読み出しを止めて取り消しを送る。`destroy()` は取り消してから、イベントと `ResizeObserver` を外し、`root` を空にし、部品が付けたクラスと `aria-busy` を外す。
+- [auto] `root` のクラスは `dt-root dt-large`。ページが今の表と同じ `.dt-root` の変数を上書きすれば両方が変わる。今の表の JS は `[data-datatable]` だけを見るので動かない。
+
+**描き方**
+
+- 構造：`root` の中に `.dt-large-status`（`role="status"`）、大きさを測る `.dt-large-probe`、スクロールする箱 `.dt-large-scroll`。箱の中に全体の大きさの `.dt-large-spacer`、その中に箱の内側の大きさの `.dt-large-grid`（`position: sticky; top: 0; left: 0`）を置き、見えている分のセルだけを絶対位置で並べる。
+  - 理由：`.dt-large-grid` をスペーサーの中に置くと、sticky の包含ブロックが表全体の大きさになり、縦にも横にも箱に留まる（箱の直下に置くと、包含ブロックの幅が箱の幅なので横に留まらない）。スクロールのたびに位置を JS で動かす方法より、ブラウザのスクロールとずれない。
+- 見出しの行（列名と型の 2 行。高さは行の高さの 2 倍）は上に、行番号の列は左に固定する。左上の角に全行数（例 `100000000 rows`）を出す。
+- ARIA：`.dt-large-grid` に `role="grid"`・`aria-rowcount`（全行数 + 1）・`aria-colcount`（全列数 + 1）。行は `role="row"` と `aria-rowindex`（見出しが 1、行は位置 + 2）。角と見出しのセルは `role="columnheader"`、行番号のセルは `role="rowheader"`、値のセルは `role="gridcell"`、どれも `aria-colindex`（行番号の列が 1、列は位置 + 2）。
+- [auto] 行番号の列は入力の行の位置を 0 始まりで出す。理由：「入力」の「行の位置は 0 から数える」に合わせ、読み出しの要求の `rows` と同じ数にする。
+- セルの文字は 1 行で、はみ出す分は `text-overflow: ellipsis`。`title` に値の全文。欠損値（`null`）は空のセルに `.dt-large-null`、まだ届いていないセルは空のセルに `.dt-large-pending`。
+- [auto] 大きさの変数：行の高さ `--dt-large-row-height`（既定 `1.75rem`）と行番号の列の幅 `--dt-large-index-width`（既定 `7rem`）を足し、列の幅 `--dt-col-width` と箱の高さ `--dt-max-height`（最大の高さ。行が少ない表では低くなる）は今の表のものを使う。
+  - 理由：同じ意味の変数は今の表とそろえ、今の表に無い大きさだけを `--dt-large-` で足す。7rem は `99999999` の 8 桁と余白が入る幅。
+  - JS は、変数で大きさを決めた隠れた要素（`.dt-large-probe`）を測って px にする。描く前と、`root` の大きさが変わったとき（`ResizeObserver`。測り直しは次のフレームで行い、`ResizeObserver` の中では書き換えない）に読み直す。
+- CSS は `--dt-*` を `var()` で使い、使う変数の明るい配色の既定値を `datatable.css` の `:where(.dt-root)` と同じ値で `:where(.dt-root.dt-large)` に持つ（詳細度 0。暗い配色と一致の検査は 2-7）。
+
+**大きな表のスクロール**
+
+- [auto] 全体の大きさ（見出し・行番号の列を含む px）が `MAX_SCROLL_PX = 8_000_000` を越える軸は、スペーサーをその軸で 8,000,000px にし、スクロールの位置を比で行（列）に写す：`first = Math.round(scrollTop / (spacerHeight - viewportHeight) * (totalRows - visibleRows))`（`visibleRows` は全部見える行の数。横も同じ）。越えない軸はそのまま（`first = Math.floor(scrollTop / rowHeight)`、端数の px は行をずらして描く）。
+  - 理由：1 億行 × 28px はブラウザの要素の大きさの上限（ブラウザで違い、1,700 万〜3,300 万 px ほど）を越える。どれでも越えない値にする。
+  - 一番下（右）までスクロールすると `first = totalRows - visibleRows` になり、最後の行（列）が箱の下端（右端）に見える。
+- `scrollToRow`・`scrollToColumn` は、この写し方の逆で `scrollTop`・`scrollLeft` を求める。比で写す軸では 1px が複数の行になりうる（1 億行で約 12 行）ので、求めた位置と行を覚えておき、位置がそのままの間はその行を一番上に出す（ずれたら比で写し直す）。
+- 比で写す軸では、ホイールと矢印のキー・Page Up/Down（箱にフォーカスがあるとき）を横取りし、行（列）単位で動かす（ホイールの px を行の高さで割った分。端数は次のホイールに持ち越す）。これ以上動けないときはホイールを横取りしない（ページがスクロールする）。
+  - 動いたかは、スクロールの位置と、一番上の行・一番左の列の両方で見る。1 億行では 1 行の移動で位置が同じ px に丸められることがあり、位置だけで見るとホイールの既定のスクロールが加わって数百行飛ぶ（PR #46 のレビューの指摘。`test_wheel_moves_a_row_where_a_pixel_spans_rows` が route で 1 億行の表を作って確かめる）。
+  - 理由：比で写す軸のままのホイールでは、1 億行で 1 回に千行ほど飛び、1 行ずつ読み進められない。越えない軸はブラウザのスクロールのままにする。
+
+**読み出しの要求**
+
+- 見えている範囲 V（行 `[r0, r1)` × 列 `[c0, c1)`。少しでも見えている行・列を含む）を、スクロールと大きさの変化のたびに `requestAnimationFrame` で 1 フレームに 1 回だけ求める。
+- [auto] 持っている範囲（最後に届いた応答の範囲）か、送っている途中の要求の範囲が V を含むなら、要求しない（持っている分で描く）。
+  - 理由：待ち時間を足さずに、速いスクロールでの要求の数を抑える。送っている途中の要求は、見えている範囲を含む限り止めない。
+- 含まないなら、V を上下に 1,000 行ずつ・左右に 50 列ずつ広げて表の端で切り詰めた範囲 B（R3）を、新しい `seq`（1 から始め、要求ごとに 1 増やす）で送る。
+- [auto] 取り消しを送る時期：新しい要求で古い要求を止めるときと、`cancel()`・`destroy()`。送っている途中の要求の `fetch` を `AbortController` で止め、`cancelUrl` に `{"seq": <古い seq>}` を送る（応答は待たない。`keepalive`。失敗しても `console.error` だけ）。
+  - 理由：サーバーの読み出しを止めるには、`fetch` を止めるだけでは届かないため。
+- 応答：`seq` が最新の要求の `seq` でないものと、`{"cancelled": true}` は捨てる。`AbortError` は何もしない。ほかの失敗（2xx でない・ネットワークの失敗・JSON でない）は `console.error` を出し、`.dt-large-status` に `Failed to load rows.` を出す。次のスクロールでまた要求し、成功したら消す。
+- [auto] 持つ範囲は最後に届いた 1 つだけ。理由：R3 の範囲（2,100 行 × 150 列）は戻りのスクロールにも余白があり、複数を持つ仕組みは要らない。最悪の場合、遠くへ飛んでから戻ると読み直す。
+- 送っている途中は `root` に `aria-busy="true"` を付ける。
+- 0 行の表は見出しだけ、0 列の表は行番号の列だけを描き、どちらも要求を送らない。列が少なく箱が全列より広いときは全列を描き、右は空ける。
+
+**検査**
+
+- [auto] JS の動きは E2E（`tests/e2e/test_large_table.py`）で確かめる。デモは `tests/e2e/large_demo_app.py`（Starlette。`STATIC_DIR` を `/static/large` で配り、`/large/info`・`/large/read`（読み出しは別のスレッド）・`/large/cancel` を `LargeTableReader` につなぐ）。データは `tests/e2e/conftest.py` の `large_table` の印で選ぶ：縦長 1,000,000 行 × 6 列と横長 200 行 × 2,000 列は `tmp_path` の Parquet、0 行 × 3 列と 3 行 × 0 列は `LazyFrame`（`cache_key` つき）。どれも `cache_dir` は `tmp_path` の下。
+  - 1,000,000 行 × 28px が 8,000,000px を越えるので、比で写すスクロールを CI で確かめられる。
+- [auto] `tests/test_no_external_resources.py` は `awesome_datatable` と `awesome_datatable_large` の両方のファイルを調べる（「どの種類のファイルも見つかる」は 2 つを合わせた集合で見る。テストの ID は `src/` からのパス）。
+- 手で動かすとき：`uv run --directory tests/e2e -m large_demo_app <Parquet のファイル>... --cache-dir <ディレクトリ>`（パスは `tests/e2e` から読む）で uvicorn が `http://127.0.0.1:8000/` で配る。
 
 ## 並べ替えとフィルタのキャッシュ
 

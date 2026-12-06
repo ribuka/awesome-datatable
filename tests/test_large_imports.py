@@ -72,15 +72,21 @@ def test_only_the_reader_imports_polars_and_the_table() -> None:
 
 
 def test_importing_the_package_loads_neither_polars_nor_the_table() -> None:
-    """``import awesome_datatable_large`` in a new process leaves polars unloaded."""
+    """``import awesome_datatable_large`` (``STATIC_DIR`` included) leaves polars unloaded.
+
+    The import runs in a new process; ``STATIC_DIR`` there holds the large
+    table's script and stylesheet.
+    """
     code = (
         "import sys\n"
         "import awesome_datatable_large\n"
+        "static = awesome_datatable_large.STATIC_DIR\n"
         "print('polars' in sys.modules, 'awesome_datatable' in sys.modules)\n"
+        "print((static / 'large_table.js').is_file(), (static / 'large_table.css').is_file())\n"
     )
 
     result = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
 
-    assert result.stdout.split() == ["False", "False"]
+    assert result.stdout.split() == ["False", "False", "True", "True"]
