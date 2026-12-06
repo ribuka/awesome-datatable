@@ -29,7 +29,7 @@ path = "VERSION"
 pattern = '^(?P<version>\S+)\s*$'
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/awesome_datatable"]
+packages = ["src/awesome_datatable", "src/awesome_datatable_large"]
 
 [tool.uv]
 # The version comes from VERSION, so a change to it reinstalls the package.

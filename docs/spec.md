@@ -33,6 +33,17 @@
   - `reader` 以外は polars と `awesome_datatable` を import しない。
   - 2-2 で、AST で調べるテスト（`tests/test_table_imports.py` と同じ方法）と、`import awesome_datatable_large` の後に `polars` が `sys.modules` に無いことを別のプロセスで確かめるテストを足す。`tests/test_table_imports.py` そのものは変えない。
 - wheel の `packages` に `src/awesome_datatable_large` を足すのは、最初にコードを足す PR（2-1 か 2-2）でする。
+- 2-2 で作ったモジュール（[auto]。役目を 1 つずつにし、「`reader` 以外」の規則に合わせる）：
+
+  | パス | 中身 | polars |
+  | --- | --- | --- |
+  | `__init__.py` | `messages` の公開の名前の再 export と `__all__` | 使わない |
+  | `messages.py` | 要求と応答の dataclass と JSON との変換（`ColumnInfo`・`TableInfo`・`ReadRequest`・`ReadResponse`・`CancelledResponse`・`CancelRequest`） | 使わない |
+  | `reader.py` | `LargeTableReader` | 使う |
+
+  - `__all__` は `CancelRequest`・`CancelledResponse`・`ColumnInfo`・`ReadRequest`・`ReadResponse`・`TableInfo`。`LargeTableReader` は `from awesome_datatable_large.reader import LargeTableReader` で明示して import する。
+  - 検査は `tests/test_large_imports.py`：AST で、パッケージ全体が標準ライブラリ・polars・Jinja2・`awesome_datatable` だけを import し、`reader.py`（と `reader/` の下）以外は polars と `awesome_datatable` を import しないことを調べ、別のプロセスで `import awesome_datatable_large` の後に `polars` と `awesome_datatable` が `sys.modules` に無いことを確かめる。
+  - wheel の `packages` に `src/awesome_datatable_large` を足した（2-2）。
 - 実装の順：
   1. 2-1 フィルタと検索の意味の切り出し
   2. 2-2 読み出し
@@ -49,6 +60,13 @@
 - `pl.LazyFrame` か、Parquet のファイルの一覧（パスの列。中身は `pl.scan_parquet` で読む）。
 - ファイルの一覧のときは、ファイルを開くとき（スキーマ・メタデータ・行数の読み込み）に 1 回だけ `scan_parquet` の LazyFrame を作り、以後の読み出しで使い回す。
 - 行の位置は、入力の順（ファイルの一覧の順、ファイルの中の行の順）で 0 から数える。
+
+- `LargeTableReader(source, *, cache_dir, cache_key=None)`（2-2）：
+  - `__init__` でスキーマ（`collect_schema()`）と行数（`select(pl.len()).collect().item()`）を 1 回だけ読み、`info()` はそれを返す（読み直さない）。
+  - 次のときは `ValueError`：ファイルの一覧が空、`cache_dir` が既にあるディレクトリでない、`LazyFrame` なのに `cache_key` が `None` か空、ファイルの一覧なのに `cache_key` を渡した。`LazyFrame` でもパスの列でもない（1 つのパスの文字列など）ときは `TypeError`。
+  - `cache_dir` と `cache_key` は 2-6 のキャッシュのために受けて検査し、持つだけにする（2-2 では何も書かない）。[auto] 必須の引数を後から足すと 2-3〜2-5 の呼び出しを直すことになるため。
+  - [auto] `cache_key` は `LazyFrame` では必須、ファイルの一覧では渡せない。「並べ替えとフィルタのキャッシュ」のキーの決定（ファイルの一覧はパス・大きさ・更新時刻から、`LazyFrame` はアプリのキー）を、渡し忘れと二重の指定ができない形にするため。
+  - [auto] `cache_dir` が無いときは `ValueError` にし、部品は作らない。置き場所はアプリが決めるので、作る場所も作る時期もアプリに任せる。
 
 ## 読み出しの API
 
@@ -118,12 +136,43 @@ JSON で受ける。部品が dataclass との変換を持つ。
 - 先読みは R3：クライアントは、見えている範囲を上下に 1,000 行ずつ・左右に 50 列ずつ広げて要求する（見えている 100 行 × 50 列なら 2,100 行 × 150 列）。
 - 理由：R3 の p95 は縦長 95.9ms・横長 58.1ms で 300ms 以下、並べ替えのキャッシュ A も基準を満たしたので、選び方の 1（推奨案）になった。代案「ブロックで読む（案 B）」は採らない。
 
+**2-2 で決めたこと**
+
+- 要求と応答は `messages.py` の `@dataclass(frozen=True)`。JSON との変換は `json` モジュールで扱える `dict`・`list`・`str`・`int`・`bool`・`None` との変換で、文字列にはしない（HTTP やプロセス間の受け渡しはアプリが決める）。
+- 要求 `ReadRequest(seq, rows, columns)`、`ReadRequest.from_json(data)`。
+  - [auto] 次のときは `ValueError`（メッセージにフィールド名を含める）：`data` が `dict` でない、`seq`・`rows`・`columns` が無い、型が違う（`bool` は整数と見なさない）、負の数、`start > stop`、知らないキーがある。直接作ったときも同じ検査をする。
+  - 理由：JS の誤りを黙って別の範囲の読み出しにしない。2-6 で足すフィールドは、そのときに知っているキーに加える（今の並べ替えとフィルタのフィールドは知らないキーとして `ValueError`）。
+- 応答 `ReadResponse(seq, total_rows, total_columns, rows, columns, cells)`、`to_json()`。
+  - `rows`・`columns` は要求の範囲を表の端で切り詰めたもの（`start` も `stop` も全体の数を上限にする）。
+  - 切り詰めた結果が 0 行か 0 列のときは polars を呼ばずに、空の `cells`（0 列なら `[]`、0 行なら列ごとに `[]`）を返す。
+  - 欠損値は `null`。`format_value(None)` の `""` にはしない。
+- 列 `ColumnInfo(name, type)`、`to_json()` は `{"name", "type"}`。
+- [auto] 表の情報 `TableInfo(total_rows, columns)`（`total_columns` は `len(columns)`）を `info()` で返す。`to_json()` は `{"total_rows", "total_columns", "columns"}`（全列を入力の順に）。
+  - 理由：画面（2-3）は最初に全体の大きさと見出しを知る必要があり、列の索引（2-4）も全列の名前が要る。10 万列でも名前と型の JSON は数 MB 以下。
+- 取り消しの要求 `CancelRequest(seq)`、`CancelRequest.from_json(data)`（`{"seq": 12}`。検査は `ReadRequest` の `seq` と同じ）。取り消された応答 `CancelledResponse(seq)`、`to_json()` は `{"seq": 12, "cancelled": true}`。
+- 読み出しは、切り詰めた範囲で `lazy.select(<その範囲の列名>).slice(start, stop - start)` を `collect(background=True)` で動かす。先読みは画面が範囲を広げて要求することで行い、`reader` はしない。
+- 読み出しの例外（ファイルが読めないなど）は、そのまま `read` から上げる。
+- [auto] 応答を作る時間（読み出しと JSON への変換）は記録だけで、基準を設けない。
+  - 理由：ゲート①の基準は `collect()` の時間で決めたもので、変換の時間は測っていなかった。記録が大きい（例：中央値が 200ms を超える）ときは、別の Issue で変換を速くする。
+  - 記録は「計測の結果」の「応答を作る時間（2-2）」。
+
 ## 取り消し
 
 - 部品は取り消しの入口だけを持つ。子プロセスの kill はアプリ側でする。（ユーザー判断）
 - `reader` は、読み出しを `LazyFrame.collect(background=True)`（`InProcessQuery`）で動かし、`cancel(seq)` で、その `seq` の読み出しの `InProcessQuery.cancel()` を呼ぶ。
   - 取り消された読み出しは応答 `{"seq": 12, "cancelled": true}` を返す。
   - 理由：polars 2.0.0 の `LazyFrame.collect` に `background` があり、部品の中だけで実行中の読み出しを止められる。
+- 2-2 で決めたこと：
+  - `read` は `InProcessQuery` を `seq` ごとに覚え、結果を待つ間、5ms ごとに `InProcessQuery.fetch()` と取り消しの印（`threading.Event`）を見る（印が付くとすぐ起きる）。
+  - `cancel(seq)`：その `seq` の読み出しが実行中なら、印を付けて `InProcessQuery.cancel()` を呼び、`True` を返す。
+  - [auto] 取り消しの対象は実行中の読み出しだけ。終わった・知らない `seq` は `False` を返して何もしない。
+    - 理由：取り消しが読み出しより先に届く競合では読み出しが最後まで動くが、画面は古い `seq` の応答を捨てる（2-3）ので表示は正しい。
+  - [auto] 取り消された `read` は、polars が止まるのを待たずにすぐ `CancelledResponse(seq)` を返す。
+    - 理由：`InProcessQuery.cancel()` は「できるときに止める」で、すぐ止まるとは限らない。画面はもう要らない応答を待たない。最悪の場合、止まるまでの間 polars が CPU を使い続けるが、画面の応答は遅れない。
+  - 同じ `seq` の読み出しが 2 つ同時に来たときは、後のものが先のものを置き換える（`cancel` は後のものを止め、先のものは最後まで動いて応答を返す）。
+  - `read`・`cancel`・`info` は別々のスレッドから同時に呼んでよい。`seq` → 実行中の読み出しの表は `threading.Lock` で守る。
+  - 取り消した（または待つのをやめた）`InProcessQuery` は、polars が終わるまで別のスレッド（daemon）が `fetch_blocking()` で持ち、結果や例外は捨てる。
+    - 理由：polars 2.0.0 では、実行中のクエリの `InProcessQuery` を捨てると、クエリが終わって結果を送るときに panic し（`exitable.rs` の `SendError`）、rayon がプロセスごと止める（2-2 で再現した。取り消しの有無によらない）。`tests/test_large_reader.py` が別のプロセスで、取り消した後にリーダーを捨ててもプロセスが落ちないことを確かめる。
 - JS は、新しい要求を出すときに古い `fetch` を `AbortController` で止め、`seq` が最新でない応答を捨てる（2-3）。
 - それでも止まらない重い処理（並べ替えのキャッシュ作りなど）は、アプリが子プロセスを kill して止める。
 
@@ -367,6 +416,30 @@ uv run -m benchmarks.large_table.summarize_sort_cache  # 下の表とゲート�
 - `s00`（文字列）は `f00` よりピークメモリが 0.76〜0.97GiB 大きい（3.4〜3.7GiB）。判定には使わないが、文字列の列の並べ替えでは 4GiB に近づく。
 - A・C（Parquet）と B（IPC）のファイルの大きさは、同じ列・同じ案でも回によって少し違う。並べ替えた結果を書く単位（チャンク）の切れ目が、並列の処理によって回ごとに違うためと思われる。行番号の並びは安定な並べ替えなので毎回同じ。
 - OS のファイルキャッシュは消していないので、`f00` の列（約 720MiB）は 1-1 の計測や前の回で読んだ分がキャッシュに残っていた可能性がある。キャッシュに無くても、NVMe の SSD から 720MiB を読む時間は数秒の上乗せで、60 秒の基準に対する判定は変わらない。
+
+### 応答を作る時間（2-2）
+
+R3 の大きさ（2,100 行 × 150 列）の `LargeTableReader.read` と `json.dumps(response.to_json())` の時間。記録だけで、判定には使わない（「読み出しの API」の 2-2 で決めたこと）。
+
+**計測の条件**
+
+- データ：`benchmarks.large_table.generate.tall_frame(2_100)` を collect したもの（60 列）を、列の名前を変えて横に並べ、先頭の 150 列にした `DataFrame` の `LazyFrame`（int64・float64・文字列・datetime・bool。欠損値なし）。メモリの上の表なので、ディスクを読む時間は含まない。
+- 要求：`rows=(0, 2100)`、`columns=(0, 150)`。1 回読んでから、`read` と `json.dumps` を 20 回ずつ 3 回測った。
+- JSON は 3,600,569 バイト。
+- 環境：1-1 と同じ開発者のマシン（RAM 31GiB、6 コア 12 スレッド、64 ビットのデスクトップ向けの OS、版 10.0.26200）、Python 3.13.13、polars 2.0.0。計測中は他の重い処理を動かしていない。
+- スクリプトは `tmp/` に置き、計測の後に消した。
+
+**結果**（各回の 20 回の中央値と最小〜最大。ms）
+
+| 回 | `read` | `json.dumps` | 合計 |
+| --- | --- | --- | --- |
+| 1 | 125.1（110.5〜155.7） | 14.4（13.9〜17.0） | 139.5（124.9〜170.9） |
+| 2 | 124.6（108.2〜133.2） | 14.2（13.9〜24.2） | 139.4（122.5〜148.5） |
+| 3 | 127.3（110.8〜143.3） | 14.4（14.0〜27.0） | 142.6（125.1〜170.4） |
+
+- 3 回の中央値の中央値は、`read` 125.1ms・`json.dumps` 14.4ms・合計 139.5ms。最小〜最大は 3 回を通して、`read` 108.2〜155.7ms・`json.dumps` 13.9〜27.0ms・合計 122.5〜170.9ms。
+- `read` のほとんどは、315,000 個の値を `format_value` で 1 つずつ文字列にする Python の処理（データはメモリの上にあるので `collect()` は小さい）。ディスクから読む縦長の表では、これに 1-1 の R3 の `collect()` の時間（p95 95.9ms）が加わり、合計は 300ms に近づく。
+- 中央値は 200ms を下回るので、変換を速くする Issue は今は作らない。
 
 ### ゲート①の判定
 
