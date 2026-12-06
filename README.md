@@ -961,7 +961,7 @@ Elements and classes of the large table:
 | `.dt-large-index` | Row number (`role="rowheader"`, `aria-colindex="1"`). |
 | `.dt-large-cell` | A value (`role="gridcell"`, `aria-colindex`), on one line with an ellipsis and its whole text in `title`. |
 | `.dt-large-null`, `.dt-large-pending` | An empty cell of a missing value, and of a value not received yet. |
-| `.dt-large-colhead.dt-large-jump` | The header of the column scrolled to with `highlight: true`, for 1.5 seconds (background `--dt-accent-soft`). |
+| `.dt-large-colhead.dt-large-jump` | The header of the column scrolled to with `highlight: true`, for 1.5 seconds (background `--dt-accent-soft`, a line of `--dt-accent` at its bottom). |
 | `.dt-large-probe` | Hidden elements sized by the variables, which the script measures. |
 | `.dt-large-colhead-name`, `.dt-large-menu-button` | The first line of a column's header: its name and the button opening its menu. |
 | `.dt-large-menu` | The column menu (`popover`, `role="dialog"`, `aria-label="<name> menu"`), one per table. |
@@ -972,20 +972,38 @@ Elements and classes of the large table:
 | `.dt-large-top-values`, `.dt-large-top-value`, `.dt-large-top-bar`, `.dt-large-top-label`, `.dt-large-count`, `.dt-large-top-others` | The most frequent values: a list of bars with the value and its rows, and the line of the others. |
 | `.dt-large-out` | A bin or a value outside the filter (faded; none for now). |
 
-The large table uses `--dt-fg`, `--dt-muted`, `--dt-border`, `--dt-bg`,
-`--dt-header-bg`, `--dt-row-hover-bg`, `--dt-accent`, `--dt-accent-soft`,
-`--dt-danger`, `--dt-radius`, `--dt-font`, `--dt-font-size`,
-`--dt-mono-font`, `--dt-col-width` (width of each column),
-`--dt-max-height` (height of the scroll box), `--dt-menu-bg`,
-`--dt-menu-shadow`, `--dt-menu-max-width` (the column menu),
-`--dt-histogram-width`, `--dt-histogram-height`, `--dt-histogram-fg`, and
-`--dt-histogram-out-opacity` (the bars in the menu) as the htmx
-table does (see [CSS variables](#css-variables); the dark scheme is not
-there yet), and two of its own:
+The large table looks like the htmx table through the same variables
+(see [CSS variables](#css-variables)):
+
+- It uses the variables of that section for the same parts: `--dt-fg` and
+  `--dt-muted` (values; the header, row numbers, the number of rows, and the
+  texts of the column index), `--dt-border` (lines and box borders),
+  `--dt-bg` (the scroll box and the search box), `--dt-header-bg` and
+  `--dt-row-hover-bg`, `--dt-accent` and `--dt-accent-soft` (the header of
+  the column scrolled to, the hovered bin, and the menu button),
+  `--dt-danger` (errors), `--dt-radius`, `--dt-font`, `--dt-font-size`,
+  `--dt-cell-padding`, `--dt-mono-font` (types), `--dt-col-width` (width of
+  each column), `--dt-max-height` (height of the scroll box and of the
+  column index's list), `--dt-menu-bg`, `--dt-menu-shadow`, and
+  `--dt-menu-max-width` (the column menu), and `--dt-histogram-width`,
+  `--dt-histogram-height`, `--dt-histogram-fg`, and
+  `--dt-histogram-out-opacity` (the bars in the menu).
+- `large_table.css` holds the defaults of these variables itself, with the
+  values and selectors of `datatable.css` (light, dark by
+  `prefers-color-scheme`, and `data-dt-theme`), so it needs no
+  `datatable.css`, and the two files may come in either order.
+  `tests/test_large_css.py` checks that the defaults match, and that colors
+  are written only as `var(--dt-*)` outside the defaults.
+- A page sets the variables on `.dt-root` (or an ancestor), which changes
+  both tables alike; `data-dt-theme="light"` or `"dark"` on the table's
+  element or an ancestor fixes the scheme.
+
+Two variables are its own, with defaults on `:where(.dt-large,
+.dt-large-column-index)`:
 
 | Variable | Use |
 | --- | --- |
-| `--dt-large-row-height` | Height of a row (default `1.75rem`); the header is two rows high. |
+| `--dt-large-row-height` | Height of a row (default `1.75rem`, about a row of the htmx table); the header is two rows high. A larger `--dt-cell-padding` or font needs a larger row. |
 | `--dt-large-index-width` | Width of the row number column (default `7rem`). |
 
 The script reads them in pixels before drawing and again when the

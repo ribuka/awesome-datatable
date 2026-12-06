@@ -206,6 +206,7 @@ JSON で受ける。部品が dataclass との変換を持つ。
   - 理由：同じ意味の変数は今の表とそろえ、今の表に無い大きさだけを `--dt-large-` で足す。7rem は `99999999` の 8 桁と余白が入る幅。
   - JS は、変数で大きさを決めた隠れた要素（`.dt-large-probe`）を測って px にする。描く前と、`root` の大きさが変わったとき（`ResizeObserver`。測り直しは次のフレームで行い、`ResizeObserver` の中では書き換えない）に読み直す。
 - CSS は `--dt-*` を `var()` で使い、使う変数の明るい配色の既定値を `datatable.css` の `:where(.dt-root)` と同じ値で `:where(.dt-root.dt-large)` に持つ（詳細度 0。暗い配色と一致の検査は 2-7）。
+  - 2-7 で、既定値は `datatable.css` と同じセレクタ（`:where(.dt-root)` ほか）に移し、暗い配色と `data-dt-theme` も持たせた（「見た目（2-7）」）。
 
 **大きな表のスクロール**
 
@@ -283,6 +284,7 @@ JSON で受ける。部品が dataclass との変換を持つ。
   - 見出しはスクロールのたびに描き直すので、強調は「強調している列の位置」の状態で持ち、描くたびに付ける。
   - [auto] `scrollToColumn`・`scrollToRow` は、次のフレームを待たずにその場で描く（予約していたフレームは取り消す）。理由：移動した列と強調をクリックのすぐ後に出すため。2 つの入口の振る舞いをそろえる。
 - [auto] 強調の背景は `--dt-accent-soft`（今の表の、選んだ欠損値フィルタの背景と同じ変数。ddviz の `--accent-bg` に当たる）。既定値は `datatable.css` の明るい配色と同じ `#e8f0fe` を `large_table.css` の既定値に足した。
+  - 2-7 で、強調に `--dt-accent` の下線（`box-shadow: inset 0 -2px 0 var(--dt-accent)`）を足した（「見た目（2-7）」）。
 
 **検査**
 
@@ -369,7 +371,7 @@ JSON で受ける。部品が dataclass との変換を持つ。
   - 理由：サーバーの `cancel(seq)` は読み出しと集計を同じ表で引くので、`seq` が重ならないようにする。読み出しの応答は最新の読み出しの `seq`、集計の応答は最新の集計の `seq` と比べ、片方の要求が他方の応答を捨てさせないようにする。
 - 届く前にメニューを閉じたら（`beforetoggle` の `closed`。別の列へ移るとき・`destroy()` も含む）、`fetch` を止め、`cancelUrl` に `{"seq": <その seq>}` を送る。`seq` が最新の集計の要求でない応答と、`cancelled` の応答は捨てる（メニューは `Loading…` のまま）。失敗（2xx でない・ネットワークの失敗・JSON でない・集計の形でない）は `console.error` を出し、メニューに `Failed to load the column summary.`（`role="alert"`）を出す。失敗した結果は持たず、開き直すと要求し直す。
 - [auto] `cancel()` は今までどおり読み出しだけを止める。`destroy()` はメニューを閉じて、届く前の集計も取り消す。
-- 棒の色・大きさは今の表の変数（`--dt-histogram-width`・`--dt-histogram-height`・`--dt-histogram-fg`・`--dt-histogram-out-opacity`）、メニューの背景・影・幅は `--dt-menu-bg`・`--dt-menu-shadow`・`--dt-menu-max-width`、ホバーした本の色は `--dt-accent` を使う。どれも明るい配色の既定値を `datatable.css` と同じ値で `large_table.css` の `:where(...)` に足した（暗い配色と一致の検査は 2-7）。
+- 棒の色・大きさは今の表の変数（`--dt-histogram-width`・`--dt-histogram-height`・`--dt-histogram-fg`・`--dt-histogram-out-opacity`）、メニューの背景・影・幅は `--dt-menu-bg`・`--dt-menu-shadow`・`--dt-menu-max-width`、ホバーした本の色は `--dt-accent` を使う。どれも明るい配色の既定値を `datatable.css` と同じ値で `large_table.css` の `:where(...)` に足した（暗い配色と一致の検査は 2-7 で足した。「見た目（2-7）」）。
 - クラスはすべて `dt-large` で始める（`dt-large-histogram`・`dt-large-top-values` など。今の表の `dt-histogram` などは `datatable.css` にあり、大規模用の部品は `datatable.css` を読まない）。
 
 **検査**
@@ -378,6 +380,46 @@ JSON で受ける。部品が dataclass との変換を持つ。
 - 画面：`tests/e2e/test_large_column_menu.py`。縦長のデータ（1,000,000 行）に Categorical の列 `kind`（`kind-<行 % 8>`）を足し（真偽値の列 `flag` は 2-3 からある）、float の列のメニューで `/large/stats` の要求が 1 つ（本文の `column` がその列の位置）、棒が 20 本以下、`1000000 rows`、閉じて開き直しても要求が増えないこと、Categorical の列で棒が 5 個と `375000 others`、route で止めた応答と取り消し、古い応答が別の列のメニューに出ないこと、500 で `Failed to load the column summary.`（コンソールのエラーは `expected_console_errors` に入れる）を確かめる。
   - [auto] 縦長のデータに列を足したので、2-3 の `test_first_read_is_the_view_widened` を 7 列（`columns` が `[0, 7]`、`aria-colcount` が 8、画面の幅 1800px）に直した。データの別の選択肢を足す形にしなかった理由：#42（2-6）も縦長のデータに Categorical の列を使うので、1 つのデータにまとめるほうがデータの種類が増えない。2-3 の「端で切り詰める」ことは 7 列でも同じく確かめられる。
 
+
+## 見た目（2-7）
+
+`static/large_table.css` を、今の表と同じ `--dt-*` の変数と同じ既定値で描く形に仕上げ、ずれをテストで守る（#43）。
+
+**前提**
+
+- 共有するのは見た目（`--dt-*` の CSS 変数）。同じ名前の変数を使い、ページの同じ上書きで両方が変わる。（ユーザー判断）
+- 今の表の `datatable.css` も CSS/JS の名前も変えない。（ユーザー判断）
+
+**既定値の持ち方**
+
+- [auto] `large_table.css` は、使う `--dt-*` の既定値を、`datatable.css` と同じセレクタの形・同じ値で写して持つ。
+  - 明るい配色 `:where(.dt-root)`、暗い配色 `@media (prefers-color-scheme: dark) { :where(.dt-root:not([data-dt-theme="light"], [data-dt-theme="light"] *)) }`、`data-dt-theme="dark"` の `:where(.dt-root[data-dt-theme="dark"], [data-dt-theme="dark"] .dt-root)`。`--dt-spin-duration` は使わないので、動きを減らす設定の塊は持たない。
+  - 理由：ddviz の UI のプロセスは polars を import しない（`awesome_datatable` を import しない）ので、`datatable.css` の場所を知る方法が無く、`large_table.css` だけで見た目が決まる必要がある。既定値を別のファイルに分けて両方から読む形は、今の表の CSS のファイルの構成を変える。写す形の最悪の場合は、今の表の既定値を変えたときにテストが落ちて `large_table.css` も直すことになり、それがずれを防ぐ仕組みになる。
+- [auto] 持つのは `large_table.css` が `var()` で使う変数だけ（明るい配色 23 個、暗い配色・`data-dt-theme` はそのうち `datatable.css` が暗い値を持つ 12 個）。理由：使わない変数を持つと、守る対象が増えるだけ。
+- [auto] 共有の変数は `:where(.dt-root)` に置き（2-3 の `:where(.dt-root.dt-large, .dt-root.dt-large-column-index)` から変えた）、大規模用だけの `--dt-large-row-height`・`--dt-large-index-width` は `:where(.dt-large, .dt-large-column-index)` に置く。
+  - 理由：ページが `.dt-root` の変数を上書きすれば両方に効き、`:where()` で詳細度を 0 にしてどの上書きも勝つ（今の表と同じ）。列の索引（`dt-root dt-large-column-index`。`.dt-large` の中ではない）も `--dt-large-row-height` で項目を並べるので、Issue の `:where(.dt-large)` に列の索引のクラスを足した。
+- 両方の CSS がページにあると、`:where(.dt-root)` の同じ値が 2 度置かれる。どちらが後でも結果は同じ：どの塊も詳細度 0 で、後のファイルの明るい配色の塊が先のファイルの暗い配色を上書きしても、後のファイル自身の暗い配色の塊がその後にあり、暗い値を持つ変数の組が `datatable.css` と同じ（テストで守る）なので、暗い配色・`data-dt-theme` でも同じ値に戻る。
+
+**変数を通す規則**
+
+- [auto] 既定値の塊の外では、色（`#...`、`rgb()`・`hsl()` などの色の関数、色の名前とシステムの色。`transparent`・`currentColor`・`inherit` は除く）を直接書かず、`var(--dt-*)` だけで書く。理由：今の表と見た目がずれる入口を無くす。後に足す規則（2-6 など）にもテストで効く。
+- 今の表と同じ役目の所に同じ変数を使う（README「CSS variables」の表と同じ意味）。2-7 で直したもの：
+  - [auto] 見出しのセル（`.dt-large-colhead`・`.dt-large-corner`）の字を `--dt-muted` にした（2-3 は `--dt-fg`）。理由：今の表の見出し（`thead th`）は `--dt-muted` で、列名もそれを受け継ぐ。
+  - [auto] セル（値・見出し・行番号・角）の余白を `--dt-cell-padding` にし、行の高さ（`line-height: var(--dt-large-row-height)`）を外して今の表と同じくページの行の高さにした（2-3 は `padding: 0 0.75rem`）。行の高さは `--dt-large-row-height` のまま固定で、既定の `1.75rem` は今の表の 1 行（行の高さと `--dt-cell-padding` の上下）とほぼ同じなので、既定の見た目の字の位置は変わらない。`--dt-cell-padding` や字を大きくするページは `--dt-large-row-height` も大きくする（README に書いた）。
+    - 理由：Issue の対応の表で、セルの余白は `--dt-cell-padding`。縦の余白を除いた横だけの値を CSS で取り出す方法は無い。
+  - [auto] 列の索引で移った列の見出しの強調（`.dt-large-jump`）に、`--dt-accent` の下線（`box-shadow: inset 0 -2px 0 var(--dt-accent)`）を足した。背景の `--dt-accent-soft` はそのまま。
+    - 理由：Issue の対応の表で `--dt-accent`・`--dt-accent-soft` は「列の索引の移動の強調（#40）」に使い、ページが `--dt-accent` を上書きすると強調がその色系になることを確かめる。2-4 の強調は `--dt-accent-soft` だけで、`--dt-accent` の上書きが効かなかった。
+  - 並べ替えとフィルタの印（2-6）はまだ無い。2-6 は、`--dt-accent` を使い、この規則とテストを通す形で書く。
+
+**検査**
+
+- `tests/test_large_css.py`：CSS を正規表現で読む（コメントを先に取り除く。新しい依存を足さない）。
+  - 明るい配色・暗い配色・`data-dt-theme`・動きを減らす設定の塊ごとに、`large_table.css` の `--dt-*`（`--dt-large-*` を除く）の値が `datatable.css` の同じ塊と同じこと。
+  - `var()` で使う `--dt-*` がどれも `datatable.css` の明るい配色にあり、`large_table.css` の各塊の変数の組が「`datatable.css` の同じ塊の組 ∩ 使う変数」と同じこと（使わない変数を持たない、暗い値を持つ変数は暗い配色にも持つ）。
+  - `--dt-large-*` は使うものがどれも `:where(.dt-large, .dt-large-column-index)` に既定値を持ち、ほかの規則は変数を置かないこと。
+  - 既定値の塊の外に色を直接書いていないこと。テストが働くことを、色を直書きした CSS の文字列（`pytest.mark.parametrize`）が見つかり、変数・許す語・既定値の塊・コメントは見つからないことでも確かめる。
+- `tests/e2e/test_large_theme.py`：デモの `/theme`（`tests/e2e/large_demo_app.py`。今の表の `assets`・`container`・`fragment` のマクロで `demo_app` の表を最初の断片つきで描き、その下に大規模用の表。今の表のデモ `demo_app.py` は変えない）で、明るい配色・暗い配色（`page.emulate_media(color_scheme="dark")`）・明るい配色のブラウザで `data-dt-theme="dark"`・暗い配色のブラウザで `data-dt-theme="light"` のそれぞれで、今の表と大規模用の表の見出しのセルの `color`・`background-color`・`border-bottom-color`・`font-size` と値のセルの `color` が同じこと（見出しの背景で配色が切り替わったことも確かめる）。ページの CSS で `.dt-root { --dt-accent: rgb(200, 0, 0); --dt-header-bg: rgb(0, 100, 0); }` を足すと、両方の見出しの背景が `rgb(0, 100, 0)`、今の表の並べ替えの印と大規模用の表の移動の強調の下線が `rgb(200, 0, 0)` になること。
+  - [auto] 計算した値で比べる。理由：変数の値が同じでも使い所がずれると見た目が違う。目で見る確かめは Issue の Post-merge checks。
 
 ## 並べ替えとフィルタのキャッシュ
 
@@ -447,6 +489,7 @@ JSON で受ける。部品が dataclass との変換を持つ。
   - `filter_condition` と `parse_bound` は `awesome_datatable` の `__all__` に足さない（`filter_expression`・`search_terms` と同じくモジュールの中の関数）。理由：`__all__` を変えると今の表の公開 API が変わる。
   - テストは新しい `tests/test_shared_filters.py` に置き、既存のテストのファイルは変えない。
 - CSS は、今の表と同じ名前の `--dt-*` 変数を使い、ページが今の表と同じ変数を上書きすれば両方の見た目が変わるようにする（2-7）。
+  - 既定値は `large_table.css` にも `datatable.css` と同じセレクタ・同じ値で持つ。理由：polars を import しないアプリ（ddviz の UI のプロセス）は `awesome_datatable` を import せずに大規模用の表を使うので、`datatable.css` を探さずに `large_table.css` だけで見た目が決まる必要がある。写したものがずれないことは `tests/test_large_css.py` で守る（「見た目（2-7）」）。
 
 ## 計測の条件とゲート①
 
