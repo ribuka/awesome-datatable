@@ -97,24 +97,33 @@ def _scroll(page: Page, script: str) -> None:
 
 
 def test_first_read_is_the_view_widened(page: Page, large_server_url: str) -> None:
-    """The first read asks for the rows in view and 1,000 more, and all 6 columns (cut at the end)."""
-    # Wide enough for the column index and all 6 columns beside it.
-    page.set_viewport_size({"width": 1600, "height": 720})
+    """The first read asks for the rows in view and 1,000 more, and all 7 columns (cut at the end)."""
+    # Wide enough for the column index and all 7 columns beside it.
+    page.set_viewport_size({"width": 1800, "height": 720})
     bodies = _read_bodies(page)
     _open(page, large_server_url)
 
     expect(_cell(page, 0, 0)).to_have_text("0")
     visible = _data_rows(page).count()
     assert 0 < visible < 100
-    assert bodies[0] == {"seq": 1, "rows": [0, visible + READ_AHEAD_ROWS], "columns": [0, 6]}
+    assert bodies[0] == {"seq": 1, "rows": [0, visible + READ_AHEAD_ROWS], "columns": [0, 7]}
     grid = page.locator(".dt-large-grid")
     expect(grid).to_have_attribute("role", "grid")
     expect(grid).to_have_attribute("aria-rowcount", str(TALL_ROWS + 1))
-    expect(grid).to_have_attribute("aria-colcount", "7")
+    expect(grid).to_have_attribute("aria-colcount", "8")
     expect(page.locator(".dt-large-corner")).to_have_text(f"{TALL_ROWS} rows")
     expect(page.locator("#table")).to_have_class(re.compile(r"\bdt-root\b.*\bdt-large\b"))
     expect(page.locator('[role="columnheader"]')).to_have_text(
-        [f"{TALL_ROWS} rows", "row i64", "value f64", "name str", "time datetime[μs]", "flag bool", "maybe i64"]
+        [
+            f"{TALL_ROWS} rows",
+            "row i64",
+            "value f64",
+            "name str",
+            "time datetime[μs]",
+            "flag bool",
+            "maybe i64",
+            "kind cat",
+        ]
     )
     # Row 0 of `maybe` is missing: an empty cell marked null, with no title.
     expect(_cell(page, 0, 5)).to_have_text("")
@@ -248,10 +257,12 @@ def test_stale_response_is_dropped_and_its_read_cancelled(
     stale = {
         "seq": first_seq,
         "total_rows": TALL_ROWS,
-        "total_columns": 6,
+        "total_columns": 7,
         "rows": [899000, 902000],
-        "columns": [{"name": name, "type": "str"} for name in ["row", "value", "name", "time", "flag", "maybe"]],
-        "cells": [["stale"] * 3000 for _ in range(6)],
+        "columns": [
+            {"name": name, "type": "str"} for name in ["row", "value", "name", "time", "flag", "maybe", "kind"]
+        ],
+        "cells": [["stale"] * 3000 for _ in range(7)],
     }
     first.fulfill(json=stale)
 

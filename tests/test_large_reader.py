@@ -1,4 +1,4 @@
-"""Tests of reading ranges of rows by ranges of columns of a large table."""
+"""Tests of reading ranges of rows by ranges of columns, and column summaries, of a large table."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -16,9 +17,22 @@ import polars as pl
 import pytest
 from polars.lazyframe.in_process import InProcessQuery
 
+from awesome_datatable import ColumnConfig, Histogram, TableConfig
 from awesome_datatable.formatting import dtype_label, format_value
-from awesome_datatable_large import CancelledResponse, ReadRequest, ReadResponse
-from awesome_datatable_large.reader import LargeTableReader
+from awesome_datatable.histograms import count_histograms
+from awesome_datatable_large import (
+    CancelledResponse,
+    ColumnInfo,
+    ColumnStatsRequest,
+    ColumnStatsResponse,
+    ReadRequest,
+    ReadResponse,
+    StatsBin,
+    StatsHistogram,
+    StatsValue,
+)
+from awesome_datatable_large import reader as reader_module
+from awesome_datatable_large.reader import MAX_VALUES, LargeTableReader
 
 ROWS = 1_000
 COLUMNS = 30
@@ -403,3 +417,288 @@ def test_reader_rejects_invalid_arguments(
         LargeTableReader(files, cache_dir=cache_dir, cache_key="key")
     with pytest.raises(TypeError, match="source"):
         LargeTableReader(str(files[0]), cache_dir=cache_dir)  # type: ignore[arg-type]
+
+
+# Values of the category column of the summary table, and their rows.
+STATS_VALUES = {"v0": 4, "v1": 3, "v2": 3, "v3": 1}
+# Distinct values of a categorical column with more values than a summary lists.
+MANY_VALUES = 1_500
+
+
+@pytest.fixture
+def stats_table() -> pl.DataFrame:
+    """Return 11 rows of each kind of column that a column summary tells apart."""
+    categories = [value for value, rows in STATS_VALUES.items() for _ in range(rows)]
+    start = datetime(2024, 1, 1, tzinfo=UTC).replace(tzinfo=None)
+    return pl.DataFrame(
+        {
+            "int": [3, -7, None, 12, 40, 0, 5, 5, None, 18, 1],
+            "float": [0.5, float("nan"), 2.25, None, float("inf"), -1.0, 3.5, 0.0, 9.75, 1.0, None],
+            "time": [start + timedelta(hours=row * 7) for row in range(10)] + [None],
+            "date": [start.date() + timedelta(days=row) for row in range(11)],
+            "cat": pl.Series([*categories[:10], None], dtype=pl.Categorical),
+            "enum": pl.Series(["b", "a", "b", None, "c", "b", "a", "b", "c", "c", "b"], dtype=pl.Enum(["c", "b", "a"])),
+            "bool": [True, False, True, None, True, True, False, None, True, False, True],
+            "text": ["x", "y", None, "x", "z", "x", "y", "x", "z", "x", "y"],
+            "nothing": pl.Series([None] * 11, dtype=pl.Float64),
+            "nan": [float("nan")] * 10 + [None],
+            "nulls": pl.Series([None] * 11, dtype=pl.Categorical),
+            "huge": pl.Series([2**100] * 11, dtype=pl.Int128),
+        }
+    )
+
+
+@pytest.fixture(params=["lazy", "files"])
+def stats_reader(
+    request: pytest.FixtureRequest, stats_table: pl.DataFrame, tmp_path: Path, cache_dir: Path
+) -> LargeTableReader:
+    """Return a reader of the summary table, from a LazyFrame or from a Parquet file."""
+    if request.param == "lazy":
+        return LargeTableReader(stats_table.lazy(), cache_dir=cache_dir, cache_key="stats")
+    path = tmp_path / "stats.parquet"
+    stats_table.write_parquet(path)
+    return LargeTableReader([path], cache_dir=cache_dir)
+
+
+def _stats(reader: LargeTableReader, column: int, seq: int = 8) -> ColumnStatsResponse:
+    """Return the summary of a column that is not cancelled."""
+    response = reader.column_stats(ColumnStatsRequest(seq=seq, column=column))
+    assert isinstance(response, ColumnStatsResponse)
+    return response
+
+
+def _position(table: pl.DataFrame, name: str) -> int:
+    """Return the position of a column in the input."""
+    return table.columns.index(name)
+
+
+@pytest.mark.parametrize("name", ["int", "float", "time", "date"])
+def test_column_stats_of_a_histogram_column_is_that_of_the_data_table(
+    stats_reader: LargeTableReader, stats_table: pl.DataFrame, name: str
+) -> None:
+    """Numbers, datetimes, and dates have the bins and texts of the htmx table's histogram."""
+    config = TableConfig(
+        table_id="t",
+        key="int",
+        columns=tuple(ColumnConfig(column) for column in stats_table.columns),
+        url="/t",
+        histograms=True,
+    )
+    expected = count_histograms(stats_table, config)[name]
+    assert isinstance(expected, Histogram)
+
+    response = _stats(stats_reader, _position(stats_table, name))
+
+    assert response.seq == 8
+    assert response.column == ColumnInfo(name=name, type=dtype_label(stats_table.schema[name]))
+    assert response.rows == 11
+    assert response.nulls == stats_table.get_column(name).null_count()
+    assert response.histogram == StatsHistogram(
+        kind=expected.kind,
+        minimum=expected.minimum,
+        maximum=expected.maximum,
+        bins=tuple(StatsBin(item.lower, item.upper, item.count, True) for item in expected.bins),
+    )
+    assert 0 < len(response.histogram.bins) <= 20
+    assert (response.values, response.others) == (None, 0)
+
+
+def test_column_stats_of_floats_skips_nan_and_infinity(
+    stats_reader: LargeTableReader, stats_table: pl.DataFrame
+) -> None:
+    """NaN and infinite floats are in no bin; only missing values count as nulls."""
+    response = _stats(stats_reader, _position(stats_table, "float"))
+
+    assert response.histogram is not None
+    assert (response.histogram.minimum, response.histogram.maximum) == ("-1", "9.75")
+    assert sum(item.count for item in response.histogram.bins) == 7
+    assert response.nulls == 2
+
+
+@pytest.mark.parametrize(
+    ("name", "values", "nulls"),
+    [
+        ("cat", [("v0", 4), ("v1", 3), ("v2", 3)], 1),
+        ("enum", [("b", 5), ("c", 3), ("a", 2)], 1),
+        ("bool", [("true", 6), ("false", 3)], 2),
+    ],
+)
+def test_column_stats_of_a_category_column_counts_its_values(
+    stats_reader: LargeTableReader,
+    stats_table: pl.DataFrame,
+    name: str,
+    values: list[tuple[str, int]],
+    nulls: int,
+) -> None:
+    """Categories, enums, and bools list their values, the most frequent first, ties by value."""
+    response = _stats(stats_reader, _position(stats_table, name))
+
+    assert response.histogram is None
+    assert response.values == tuple(StatsValue(value, count, True) for value, count in values)
+    assert (response.rows, response.nulls, response.others) == (11, nulls, 0)
+
+
+@pytest.mark.parametrize(
+    ("name", "values"),
+    [("text", None), ("huge", None), ("nothing", None), ("nan", None), ("nulls", ())],
+)
+def test_column_stats_of_other_columns_has_only_the_counts(
+    stats_reader: LargeTableReader,
+    stats_table: pl.DataFrame,
+    name: str,
+    values: tuple[()] | None,
+) -> None:
+    """Text, Int128, and columns without a value to count have no histogram."""
+    response = _stats(stats_reader, _position(stats_table, name))
+
+    assert response.histogram is None
+    assert response.values == values
+    assert response.rows == 11
+    assert response.nulls == stats_table.get_column(name).null_count()
+    assert response.others == 0
+
+
+def test_column_stats_lists_at_most_1000_values_and_sums_the_others(cache_dir: Path) -> None:
+    """Of 1,500 values, the 1,000 most frequent are listed and the rest summed in others."""
+    # Value i has i + 1 rows, so the order is v1499, v1498, ... down to v500.
+    names = [f"v{index:04d}" for index in range(MANY_VALUES) for _ in range(index + 1)]
+    frame = pl.DataFrame({"cat": pl.Series(names, dtype=pl.Categorical)})
+    reader = LargeTableReader(frame.lazy(), cache_dir=cache_dir, cache_key="many")
+
+    response = _stats(reader, 0)
+
+    assert response.values is not None
+    assert len(response.values) == MAX_VALUES == 1000
+    assert response.values[0] == StatsValue("v1499", 1500, True)
+    assert response.values[-1] == StatsValue("v0500", 501, True)
+    assert response.others == sum(range(1, 501))
+    assert response.rows == len(names)
+
+
+def test_column_stats_rejects_a_column_past_the_end(
+    stats_reader: LargeTableReader, stats_table: pl.DataFrame
+) -> None:
+    """A column at or after the number of columns raises ValueError."""
+    with pytest.raises(ValueError, match="column"):
+        stats_reader.column_stats(ColumnStatsRequest(seq=1, column=stats_table.width))
+
+
+def _count_histogram_calls(monkeypatch: pytest.MonkeyPatch, seconds: float = 0.0) -> list[str]:
+    """Count the reader's calls of ``count_column_histograms``, each made to last ``seconds``."""
+    calls: list[str] = []
+    count = reader_module.count_column_histograms
+
+    def counted(frame: pl.LazyFrame, names: list[str], schema: object) -> object:
+        calls.append(names[0])
+        time.sleep(seconds)
+        return count(frame, names, schema)
+
+    monkeypatch.setattr(reader_module, "count_column_histograms", counted)
+    return calls
+
+
+def test_column_stats_counts_a_column_once(
+    stats_reader: LargeTableReader, stats_table: pl.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second request for a column returns the kept summary with its own seq."""
+    calls = _count_histogram_calls(monkeypatch)
+    column = _position(stats_table, "float")
+
+    first = _stats(stats_reader, column, seq=1)
+    second = _stats(stats_reader, column, seq=2)
+    _stats(stats_reader, _position(stats_table, "int"), seq=3)
+
+    assert calls == ["float", "int"]
+    assert (first.seq, second.seq) == (1, 2)
+    assert replace(first, seq=2) == second
+
+
+def test_requests_for_a_column_at_the_same_time_count_it_once(
+    stats_reader: LargeTableReader, stats_table: pl.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requests for a column being counted wait for that counting."""
+    calls = _count_histogram_calls(monkeypatch, seconds=0.3)
+    column = _position(stats_table, "time")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        responses = list(pool.map(lambda seq: _stats(stats_reader, column, seq), range(4)))
+
+    assert calls == ["time"]
+    assert [response.seq for response in responses] == [0, 1, 2, 3]
+    assert len({replace(response, seq=0) for response in responses}) == 1
+
+
+def test_cancel_stops_waiting_for_a_column_at_once_and_keeps_its_summary(
+    stats_reader: LargeTableReader, stats_table: pl.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A summary of 2 seconds cancelled after 0.2 seconds returns within 1 second; it is kept."""
+    calls = _count_histogram_calls(monkeypatch, seconds=2.0)
+    column = _position(stats_table, "int")
+    result: list[tuple[object, float]] = []
+
+    def run() -> None:
+        response = stats_reader.column_stats(ColumnStatsRequest(seq=9, column=column))
+        result.append((response, time.perf_counter()))
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    time.sleep(0.2)
+
+    cancelled_at = time.perf_counter()
+    assert stats_reader.cancel(9) is True
+    thread.join(timeout=1.0)
+
+    assert not thread.is_alive()
+    response, ended_at = result[0]
+    assert response == CancelledResponse(seq=9)
+    assert ended_at - cancelled_at < 1.0
+    assert stats_reader.cancel(9) is False
+    # The counting went on: the next request waits for it and counts nothing more.
+    assert _stats(stats_reader, column, seq=10).histogram is not None
+    assert calls == ["int"]
+
+
+def test_cancel_of_a_kept_summary_does_nothing(
+    stats_reader: LargeTableReader, stats_table: pl.DataFrame
+) -> None:
+    """A summary that has been returned is no longer running."""
+    _stats(stats_reader, _position(stats_table, "cat"), seq=5)
+
+    assert stats_reader.cancel(5) is False
+
+
+def test_column_stats_and_reads_share_the_seq_of_cancel(
+    stats_reader: LargeTableReader, stats_table: pl.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancel of a summary's seq leaves a read of another seq running."""
+    _count_histogram_calls(monkeypatch, seconds=0.5)
+    column = _position(stats_table, "date")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        stats = pool.submit(stats_reader.column_stats, ColumnStatsRequest(seq=20, column=column))
+        time.sleep(0.1)
+        assert stats_reader.cancel(20) is True
+        read = pool.submit(stats_reader.read, ReadRequest(seq=21, rows=(0, 2), columns=(0, 1)))
+
+        assert stats.result(timeout=1.0) == CancelledResponse(seq=20)
+        assert isinstance(read.result(timeout=5.0), ReadResponse)
+
+
+def test_column_stats_raises_what_polars_raises_and_counts_again(
+    stats_reader: LargeTableReader, stats_table: pl.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed counting is raised and forgotten: the next request counts the column again."""
+    count = reader_module.count_column_histograms
+    failures = [pl.exceptions.ComputeError("counting failed")]
+
+    def failing(frame: pl.LazyFrame, names: list[str], schema: object) -> object:
+        if failures:
+            raise failures.pop()
+        return count(frame, names, schema)
+
+    monkeypatch.setattr(reader_module, "count_column_histograms", failing)
+    column = _position(stats_table, "int")
+
+    with pytest.raises(pl.exceptions.ComputeError, match="counting failed"):
+        stats_reader.column_stats(ColumnStatsRequest(seq=1, column=column))
+
+    assert _stats(stats_reader, column, seq=2).histogram is not None

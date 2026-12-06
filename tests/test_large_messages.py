@@ -10,8 +10,13 @@ from awesome_datatable_large import (
     CancelledResponse,
     CancelRequest,
     ColumnInfo,
+    ColumnStatsRequest,
+    ColumnStatsResponse,
     ReadRequest,
     ReadResponse,
+    StatsBin,
+    StatsHistogram,
+    StatsValue,
     TableInfo,
 )
 
@@ -134,3 +139,115 @@ def test_table_info_writes_every_column_in_order() -> None:
         "total_columns": 2,
         "columns": [{"name": "i00", "type": "i64"}, {"name": "s00", "type": "str"}],
     }
+
+
+def test_column_stats_request_reads_the_json_of_the_spec() -> None:
+    """The request of docs/spec.md becomes its seq and column."""
+    data = json.loads('{"seq": 31, "column": 20}')
+
+    assert ColumnStatsRequest.from_json(data) == ColumnStatsRequest(seq=31, column=20)
+    assert ColumnStatsRequest.from_json({"seq": 0, "column": 0}).column == 0
+
+
+@pytest.mark.parametrize(
+    ("data", "field"),
+    [
+        ([31, 20], "column stats request"),
+        ({"column": 20}, "seq"),
+        ({"seq": 31}, "column"),
+        ({"seq": True, "column": 20}, "seq"),
+        ({"seq": 31, "column": False}, "column"),
+        ({"seq": 31, "column": -1}, "column"),
+        ({"seq": -1, "column": 20}, "seq"),
+        ({"seq": 31, "column": 2.0}, "column"),
+        ({"seq": 31, "column": "20"}, "column"),
+        ({"seq": 31, "column": 20, "rows": [0, 1]}, "rows"),
+    ],
+)
+def test_column_stats_request_rejects_an_invalid_request(data: object, field: str) -> None:
+    """A wrong, missing, or unknown field raises ValueError naming it, as for a read."""
+    with pytest.raises(ValueError, match=field):
+        ColumnStatsRequest.from_json(data)
+
+
+def test_column_stats_request_checks_its_fields_when_made_directly() -> None:
+    """The constructor rejects what from_json rejects."""
+    with pytest.raises(ValueError, match="column"):
+        ColumnStatsRequest(seq=1, column=-2)
+
+
+def test_column_stats_response_of_a_histogram_writes_the_json_of_the_spec() -> None:
+    """A histogram column answers its bins and no values."""
+    response = ColumnStatsResponse(
+        seq=31,
+        column=ColumnInfo(name="f00", type="f64"),
+        rows=100_000_000,
+        nulls=0,
+        histogram=StatsHistogram(
+            kind="float",
+            minimum="0",
+            maximum="1",
+            bins=(StatsBin(lower="0", upper="0.05", count=4_999_213),),
+        ),
+        values=None,
+        others=0,
+    )
+
+    data = response.to_json()
+
+    assert data == {
+        "seq": 31,
+        "column": {"name": "f00", "type": "f64"},
+        "rows": 100_000_000,
+        "nulls": 0,
+        "histogram": {
+            "kind": "float",
+            "minimum": "0",
+            "maximum": "1",
+            "bins": [{"lower": "0", "upper": "0.05", "count": 4_999_213, "in_filter": True}],
+        },
+        "values": None,
+        "others": 0,
+    }
+    assert json.loads(json.dumps(data)) == data
+
+
+def test_column_stats_response_of_values_writes_them_in_order() -> None:
+    """A category column answers its values in their order and the rows of the others."""
+    response = ColumnStatsResponse(
+        seq=4,
+        column=ColumnInfo(name="c00", type="cat"),
+        rows=10,
+        nulls=1,
+        histogram=None,
+        values=(StatsValue(value="v00", count=5), StatsValue(value="v01", count=3)),
+        others=1,
+    )
+
+    assert response.to_json() == {
+        "seq": 4,
+        "column": {"name": "c00", "type": "cat"},
+        "rows": 10,
+        "nulls": 1,
+        "histogram": None,
+        "values": [
+            {"value": "v00", "count": 5, "in_filter": True},
+            {"value": "v01", "count": 3, "in_filter": True},
+        ],
+        "others": 1,
+    }
+
+
+def test_column_stats_response_of_a_text_column_has_only_counts() -> None:
+    """A column without a histogram or values answers null for both."""
+    data = ColumnStatsResponse(
+        seq=1,
+        column=ColumnInfo(name="s00", type="str"),
+        rows=3,
+        nulls=2,
+        histogram=None,
+        values=None,
+        others=0,
+    ).to_json()
+
+    assert (data["histogram"], data["values"], data["others"]) == (None, None, 0)

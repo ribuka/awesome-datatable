@@ -1,6 +1,7 @@
 /* The large table (awesome_datatable_large): large_table.js draws only the
    cells in view inside .dt-large-grid, which stays in the scroll box while
-   .dt-large-spacer gives the box the size of the whole table; the column
+   .dt-large-spacer gives the box the size of the whole table, and shows a
+   column's summary in its menu (.dt-large-menu, a popover); the column
    index (column_index.js) draws only the items in view of its list. Every
    class starts with dt-large; the colors, lines, and fonts are the --dt-*
    variables of the htmx table. */
@@ -14,6 +15,7 @@
   --dt-bg: #ffffff;
   --dt-header-bg: #f8fafc;
   --dt-row-hover-bg: #f8fafc;
+  --dt-accent: #1a73e8;
   --dt-accent-soft: #e8f0fe;
   --dt-danger: #c62828;
   --dt-radius: 8px;
@@ -22,6 +24,13 @@
   --dt-col-width: 12rem;
   --dt-max-height: 33.5rem;
   --dt-mono-font: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --dt-menu-bg: #ffffff;
+  --dt-menu-shadow: 0 4px 16px rgb(0 0 0 / 0.15);
+  --dt-menu-max-width: 20rem;
+  --dt-histogram-width: 8rem;
+  --dt-histogram-height: 2rem;
+  --dt-histogram-fg: #7a9cc6;
+  --dt-histogram-out-opacity: 0.3;
   /* Height of a row; the header is two rows high (name and type). */
   --dt-large-row-height: 1.75rem;
   /* Width of the row number column: 99999999 and its padding. */
@@ -147,6 +156,39 @@
 .dt-large-type {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* The column name and the button opening its menu, on the first line. */
+.dt-large-colhead-name {
+  display: flex;
+  gap: 0.25rem;
+  align-items: center;
+  min-width: 0;
+}
+
+.dt-large-colhead-name .dt-large-name {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.dt-large-menu-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0.125rem;
+  border: none;
+  border-radius: 4px;
+  color: var(--dt-muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.dt-large-menu-button:hover,
+.dt-large-menu-button:focus-visible,
+.dt-large-menu-button[aria-expanded="true"] {
+  color: var(--dt-fg);
+  background: var(--dt-accent-soft);
 }
 
 .dt-large-name {
@@ -279,4 +321,155 @@
 
 .dt-large-index-jumpable .dt-large-index-item:hover {
   background: var(--dt-row-hover-bg);
+}
+
+/* A column menu: a popover in the top layer, placed by large_table.js under
+   the button that opened it. */
+.dt-large-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  box-sizing: border-box;
+  min-width: 11rem;
+  max-width: min(var(--dt-menu-max-width), calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: 0.25rem 0;
+  border: 1px solid var(--dt-border);
+  border-radius: var(--dt-radius);
+  color: var(--dt-fg);
+  background: var(--dt-menu-bg);
+  box-shadow: var(--dt-menu-shadow);
+  font-family: var(--dt-font);
+  font-size: var(--dt-font-size);
+  text-align: left;
+}
+
+.dt-large-menu-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.4rem 0.6rem;
+  border-top: 1px solid var(--dt-border);
+}
+
+.dt-large-menu-section:first-child {
+  border-top: none;
+}
+
+.dt-large-menu-title {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.dt-large-menu-name {
+  font-weight: 600;
+}
+
+.dt-large-stats-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.75rem;
+  color: var(--dt-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dt-large-stats-loading {
+  color: var(--dt-muted);
+}
+
+.dt-large-stats-error {
+  color: var(--dt-danger);
+}
+
+/* The column's distribution: a histogram with its smallest and largest
+   value, or bars of the most frequent values (as the htmx table draws them
+   under the column names). Bins and values outside the filter are faded. */
+.dt-large-histogram,
+.dt-large-top-values {
+  width: var(--dt-histogram-width);
+  margin: 0;
+  font-size: 0.8em;
+}
+
+.dt-large-bins {
+  display: block;
+  width: 100%;
+  height: var(--dt-histogram-height);
+  border-bottom: 1px solid var(--dt-border);
+}
+
+.dt-large-bin-hit {
+  fill: transparent;
+}
+
+.dt-large-bin-bar {
+  fill: var(--dt-histogram-fg);
+}
+
+.dt-large-bin:hover .dt-large-bin-bar {
+  fill: var(--dt-accent);
+}
+
+.dt-large-bin.dt-large-out .dt-large-bin-bar {
+  opacity: var(--dt-histogram-out-opacity);
+}
+
+/* The largest value moves under the smallest when both do not fit. */
+.dt-large-ticks {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 0.5rem;
+  color: var(--dt-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dt-large-ticks > :last-child {
+  margin-left: auto;
+}
+
+.dt-large-top-values {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0;
+  list-style: none;
+}
+
+.dt-large-top-value {
+  position: relative;
+  display: flex;
+  gap: 0.35rem;
+  justify-content: space-between;
+  padding: 0 0.25rem;
+  line-height: 1.35;
+}
+
+.dt-large-top-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 2px;
+  background: var(--dt-histogram-fg);
+  opacity: 0.35;
+}
+
+.dt-large-top-value.dt-large-out .dt-large-top-bar {
+  opacity: calc(0.35 * var(--dt-histogram-out-opacity));
+}
+
+.dt-large-top-label,
+.dt-large-count {
+  position: relative;
+}
+
+.dt-large-top-label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dt-large-top-others {
+  color: var(--dt-muted);
+  font-style: italic;
 }

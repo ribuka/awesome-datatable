@@ -2,7 +2,7 @@
 
 It is only for the tests: one page that mounts ``large_table.js`` over a
 ``LargeTableReader`` with ``column_index.js`` on its left, the routes of the reader (``/large/info``,
-``/large/read``, ``/large/cancel``), and ``awesome_datatable_large``'s
+``/large/read``, ``/large/stats``, ``/large/cancel``), and ``awesome_datatable_large``'s
 static files. Run by hand over Parquet files with
 ``uv run --directory tests/e2e -m large_demo_app <file>... --cache-dir <dir>``
 (the paths are read from ``tests/e2e``).
@@ -25,12 +25,18 @@ from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from awesome_datatable_large import STATIC_DIR, CancelRequest, ReadRequest
+from awesome_datatable_large import (
+    STATIC_DIR,
+    CancelRequest,
+    ColumnStatsRequest,
+    ReadRequest,
+)
 from awesome_datatable_large.reader import LargeTableReader
 
 LARGE_STATIC_URL = "/static/large"
 INFO_URL = "/large/info"
 READ_URL = "/large/read"
+STATS_URL = "/large/stats"
 CANCEL_URL = "/large/cancel"
 # Rows of the tall demo table: 1,000,000 rows of 28px are higher than the
 # 8,000,000px that large_table.js scrolls without mapping by ratio.
@@ -38,6 +44,8 @@ TALL_ROWS = 1_000_000
 # Rows and columns of the wide demo table.
 WIDE_ROWS = 200
 WIDE_COLUMNS = 2_000
+# Values of the category column of the tall demo table, each on as many rows.
+TALL_KINDS = 8
 # Columns of the very wide demo table (one row), for the column index.
 VERY_WIDE_COLUMNS = 100_000
 
@@ -69,6 +77,7 @@ PAGE = f"""<!doctype html>
     window.largeTable = mountLargeTable(document.getElementById("table"), {{
       infoUrl: "{INFO_URL}",
       readUrl: "{READ_URL}",
+      statsUrl: "{STATS_URL}",
       cancelUrl: "{CANCEL_URL}",
     }});
     window.columnIndex = mountColumnIndex(document.getElementById("index"), window.largeTable);
@@ -79,14 +88,15 @@ PAGE = f"""<!doctype html>
 
 
 def tall_frame() -> pl.DataFrame:
-    """Return the tall demo table: ``TALL_ROWS`` rows by 6 columns.
+    """Return the tall demo table: ``TALL_ROWS`` rows by 7 columns.
 
     Returns
     -------
     pl.DataFrame
         ``row`` (the row's position, int64), ``value`` (float), ``name``
-        (string), ``time`` (datetime), ``flag`` (bool), and ``maybe``
-        (int64, missing on every third row).
+        (string), ``time`` (datetime), ``flag`` (bool), ``maybe`` (int64,
+        missing on every third row), and ``kind`` (categorical,
+        ``kind-<row % TALL_KINDS>``).
     """
     row = pl.int_range(TALL_ROWS, dtype=pl.Int64)
     return pl.select(
@@ -96,6 +106,7 @@ def tall_frame() -> pl.DataFrame:
         time=pl.datetime(2026, 1, 1) + pl.duration(seconds=row),
         flag=row % 2 == 0,
         maybe=pl.when(row % 3 == 0).then(None).otherwise(row),
+        kind=pl.format("kind-{}", row % TALL_KINDS).cast(pl.Categorical),
     )
 
 
@@ -202,8 +213,31 @@ async def read(request: Request) -> JSONResponse:
     return JSONResponse(response.to_json())
 
 
+async def stats(request: Request) -> JSONResponse:
+    """Return the summary of a column on a worker thread.
+
+    Parameters
+    ----------
+    request : Request
+        Current request, whose body is a ``ColumnStatsRequest`` as JSON.
+
+    Returns
+    -------
+    JSONResponse
+        ``ColumnStatsResponse`` or ``CancelledResponse`` as JSON, or status
+        400 with the error for an invalid request (also a column past the
+        end).
+    """
+    try:
+        stats_request = ColumnStatsRequest.from_json(json.loads(await request.body()))
+        response = await run_in_threadpool(_reader(request).column_stats, stats_request)
+    except ValueError as error:  # also invalid JSON
+        return JSONResponse({"error": str(error)}, status_code=400)
+    return JSONResponse(response.to_json())
+
+
 async def cancel(request: Request) -> JSONResponse:
-    """Cancel the read of a ``seq``.
+    """Cancel the read or the column summary of a ``seq``.
 
     Parameters
     ----------
@@ -234,7 +268,7 @@ def create_large_app(reader: LargeTableReader) -> Starlette:
     -------
     Starlette
         The app serving the page at ``/``, the reader at ``INFO_URL``,
-        ``READ_URL``, and ``CANCEL_URL``, and ``STATIC_DIR`` at
+        ``READ_URL``, ``STATS_URL``, and ``CANCEL_URL``, and ``STATIC_DIR`` at
         ``LARGE_STATIC_URL``.
     """
     app = Starlette(
@@ -242,6 +276,7 @@ def create_large_app(reader: LargeTableReader) -> Starlette:
             Route("/", page),
             Route(INFO_URL, info),
             Route(READ_URL, read, methods=["POST"]),
+            Route(STATS_URL, stats, methods=["POST"]),
             Route(CANCEL_URL, cancel, methods=["POST"]),
             Mount(LARGE_STATIC_URL, StaticFiles(directory=STATIC_DIR)),
         ]

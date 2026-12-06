@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 _READ_KEYS = ("seq", "rows", "columns")
 _CANCEL_KEYS = ("seq",)
+_STATS_KEYS = ("seq", "column")
 
 
 def _count(value: object, name: str) -> int:
@@ -282,7 +283,7 @@ class ReadResponse:
 
 @dataclass(frozen=True)
 class CancelledResponse:
-    """The response of a read that was cancelled.
+    """The response of a read or a column summary that was cancelled.
 
     Parameters
     ----------
@@ -305,12 +306,12 @@ class CancelledResponse:
 
 @dataclass(frozen=True)
 class CancelRequest:
-    """A request to cancel the read of a ``seq``.
+    """A request to cancel the read or the column summary of a ``seq``.
 
     Parameters
     ----------
     seq : int
-        ``seq`` of the read request. Not negative.
+        ``seq`` of the read or column stats request. Not negative.
 
     Raises
     ------
@@ -346,3 +347,215 @@ class CancelRequest:
         """
         fields = _fields(data, _CANCEL_KEYS, "cancel request")
         return cls(seq=_count(fields["seq"], "seq"))
+
+
+@dataclass(frozen=True)
+class ColumnStatsRequest:
+    """A request for the summary of one column (its menu's histogram and counts).
+
+    Parameters
+    ----------
+    seq : int
+        Number from the same sequence as the reads' ``seq``, which the
+        client increases with each request; the response carries it back.
+        Not negative.
+    column : int
+        Column, by its position in the input. Not negative.
+
+    Raises
+    ------
+    ValueError
+        If ``seq`` or ``column`` is not a non-negative integer.
+    """
+
+    seq: int
+    column: int
+
+    def __post_init__(self) -> None:
+        """Check the fields."""
+        _count(self.seq, "seq")
+        _count(self.column, "column")
+
+    @classmethod
+    def from_json(cls, data: object) -> ColumnStatsRequest:
+        """Return the request of a JSON object.
+
+        Parameters
+        ----------
+        data : object
+            ``{"seq": 31, "column": 20}``.
+
+        Returns
+        -------
+        ColumnStatsRequest
+            The request.
+
+        Raises
+        ------
+        ValueError
+            If ``data`` is not an object with exactly the keys ``seq`` and
+            ``column``, or a field is not a non-negative integer; the message
+            names the field.
+        """
+        fields = _fields(data, _STATS_KEYS, "column stats request")
+        return cls(
+            seq=_count(fields["seq"], "seq"),
+            column=_count(fields["column"], "column"),
+        )
+
+
+@dataclass(frozen=True)
+class StatsBin:
+    """One bar of a column's histogram.
+
+    Parameters
+    ----------
+    lower, upper : str
+        First and last value of the bin as text, as the htmx table writes
+        them (``awesome_datatable``'s ``HistogramBin``).
+    count : int
+        Rows whose value is in the bin.
+    in_filter : bool
+        Whether the bin is in the filter in use (always ``True`` for now).
+    """
+
+    lower: str
+    upper: str
+    count: int
+    in_filter: bool = True
+
+    def to_json(self) -> dict[str, object]:
+        """Return the bin as a JSON object.
+
+        Returns
+        -------
+        dict[str, object]
+            ``{"lower", "upper", "count", "in_filter"}``.
+        """
+        return {
+            "lower": self.lower,
+            "upper": self.upper,
+            "count": self.count,
+            "in_filter": self.in_filter,
+        }
+
+
+@dataclass(frozen=True)
+class StatsHistogram:
+    """Histogram of a number, date, or datetime column over every row.
+
+    Parameters
+    ----------
+    kind : str
+        How the column was cut: ``"integer"`` (integers, dates, and
+        datetimes) or ``"float"``.
+    minimum, maximum : str
+        Smallest and largest value as text.
+    bins : tuple[StatsBin, ...]
+        At most 20 bins of equal width, from the smallest value up.
+    """
+
+    kind: str
+    minimum: str
+    maximum: str
+    bins: tuple[StatsBin, ...]
+
+    def to_json(self) -> dict[str, object]:
+        """Return the histogram as a JSON object.
+
+        Returns
+        -------
+        dict[str, object]
+            ``{"kind", "minimum", "maximum", "bins": [...]}``.
+        """
+        return {
+            "kind": self.kind,
+            "minimum": self.minimum,
+            "maximum": self.maximum,
+            "bins": [item.to_json() for item in self.bins],
+        }
+
+
+@dataclass(frozen=True)
+class StatsValue:
+    """The rows of one value of a categorical, enum, or boolean column.
+
+    Parameters
+    ----------
+    value : str
+        Value as text.
+    count : int
+        Rows with the value.
+    in_filter : bool
+        Whether the value is in the filter in use (always ``True`` for now).
+    """
+
+    value: str
+    count: int
+    in_filter: bool = True
+
+    def to_json(self) -> dict[str, object]:
+        """Return the value as a JSON object.
+
+        Returns
+        -------
+        dict[str, object]
+            ``{"value", "count", "in_filter"}``.
+        """
+        return {"value": self.value, "count": self.count, "in_filter": self.in_filter}
+
+
+@dataclass(frozen=True)
+class ColumnStatsResponse:
+    """The summary of one column over every row, whatever the filters.
+
+    Parameters
+    ----------
+    seq : int
+        ``seq`` of the request.
+    column : ColumnInfo
+        Name and type of the column.
+    rows : int
+        Rows of the table.
+    nulls : int
+        Missing values of the column.
+    histogram : StatsHistogram or None
+        Histogram of a number, date, or datetime column; ``None`` for the
+        other columns and for one without a value to count (only missing
+        values, NaN, or infinite values).
+    values : tuple[StatsValue, ...] or None
+        Rows of each value of a categorical, enum, or boolean column, the
+        most frequent first (ties by value), at most 1,000 (the reader's
+        ``MAX_VALUES``); empty when every value is missing, and ``None``
+        for the other columns.
+    others : int
+        Rows of the values after those in ``values`` (0 for the other
+        columns).
+    """
+
+    seq: int
+    column: ColumnInfo
+    rows: int
+    nulls: int
+    histogram: StatsHistogram | None
+    values: tuple[StatsValue, ...] | None
+    others: int
+
+    def to_json(self) -> dict[str, object]:
+        """Return the response as a JSON object.
+
+        Returns
+        -------
+        dict[str, object]
+            ``{"seq", "column": {"name", "type"}, "rows", "nulls",
+            "histogram", "values", "others"}``.
+        """
+        return {
+            "seq": self.seq,
+            "column": self.column.to_json(),
+            "rows": self.rows,
+            "nulls": self.nulls,
+            "histogram": None if self.histogram is None else self.histogram.to_json(),
+            "values": None if self.values is None else [item.to_json() for item in self.values],
+            "others": self.others,
+        }
