@@ -191,6 +191,7 @@ def test_wheel_moves_a_row_where_a_pixel_spans_rows(page: Page, large_server_url
                 "rows": [start, stop],
                 "columns": [{"name": "row", "type": "i64"}],
                 "cells": [[str(row) for row in range(start, stop)]],
+                "row_numbers": list(range(start, stop)),
             }
         )
 
@@ -263,6 +264,7 @@ def test_stale_response_is_dropped_and_its_read_cancelled(
             {"name": name, "type": "str"} for name in ["row", "value", "name", "time", "flag", "maybe", "kind"]
         ],
         "cells": [["stale"] * 3000 for _ in range(7)],
+        "row_numbers": list(range(899000, 902000)),
     }
     first.fulfill(json=stale)
 

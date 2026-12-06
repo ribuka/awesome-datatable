@@ -20,6 +20,9 @@ from .messages import (
     StatsHistogram,
     StatsValue,
     TableInfo,
+    View,
+    ViewFilters,
+    ViewSort,
 )
 
 __all__ = [
@@ -35,4 +38,7 @@ __all__ = [
     "StatsHistogram",
     "StatsValue",
     "TableInfo",
+    "View",
+    "ViewFilters",
+    "ViewSort",
 ]

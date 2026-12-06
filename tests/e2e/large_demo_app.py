@@ -277,13 +277,14 @@ async def read(request: Request) -> JSONResponse:
     -------
     JSONResponse
         ``ReadResponse`` or ``CancelledResponse`` as JSON, or status 400 with
-        the error for an invalid request.
+        the error for an invalid request (also a sort or filter that does
+        not fit the table).
     """
     try:
         read_request = ReadRequest.from_json(json.loads(await request.body()))
+        response = await run_in_threadpool(_reader(request).read, read_request)
     except ValueError as error:  # also invalid JSON
         return JSONResponse({"error": str(error)}, status_code=400)
-    response = await run_in_threadpool(_reader(request).read, read_request)
     return JSONResponse(response.to_json())
 
 
