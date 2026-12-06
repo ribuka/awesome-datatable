@@ -1,9 +1,10 @@
 """A Starlette app serving one large table to the E2E tests.
 
 It is only for the tests: one page that mounts ``large_table.js`` over a
-``LargeTableReader`` with ``column_index.js`` on its left, the routes of the reader (``/large/info``,
-``/large/read``, ``/large/stats``, ``/large/cancel``), and ``awesome_datatable_large``'s
-static files. Run by hand over Parquet files with
+``LargeTableReader`` with ``column_index.js`` on its left, a page that shows the
+htmx table of ``demo_app`` above the large table (``/theme``), the routes of the
+reader (``/large/info``, ``/large/read``, ``/large/stats``, ``/large/cancel``),
+and the static files of both packages and htmx. Run by hand over Parquet files with
 ``uv run --directory tests/e2e -m large_demo_app <file>... --cache-dir <dir>``
 (the paths are read from ``tests/e2e``).
 """
@@ -18,13 +19,23 @@ from pathlib import Path
 
 import polars as pl
 import uvicorn
+from demo_app import DATATABLE_STATIC_URL, DEMO_DIR, demo_config, demo_frame
+from jinja2 import DictLoader, Environment
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
+from starlette.templating import Jinja2Templates
 
+from awesome_datatable import STATIC_DIR as TABLE_STATIC_DIR
+from awesome_datatable import (
+    apply_state,
+    configure_environment,
+    parse_state,
+    summarize_table,
+)
 from awesome_datatable_large import (
     STATIC_DIR,
     CancelRequest,
@@ -38,6 +49,7 @@ INFO_URL = "/large/info"
 READ_URL = "/large/read"
 STATS_URL = "/large/stats"
 CANCEL_URL = "/large/cancel"
+THEME_URL = "/theme"
 # Rows of the tall demo table: 1,000,000 rows of 28px are higher than the
 # 8,000,000px that large_table.js scrolls without mapping by ratio.
 TALL_ROWS = 1_000_000
@@ -85,6 +97,45 @@ PAGE = f"""<!doctype html>
 </body>
 </html>
 """
+
+
+# Both tables on one page, each with its own style sheet, the htmx table first.
+THEME_PAGE = (
+    """{% from "datatable/macros.html" import assets, container, fragment %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Both tables</title>
+  <link rel="icon" href="data:,">
+  <script src="/static/htmx.min.js"></script>
+  {{ assets() }}
+  <link rel="stylesheet" href="LARGE_STATIC_URL/large_table.css">
+</head>
+<body>
+  <main>
+    <h1>Both tables</h1>
+    {% call container(table) %}{{ fragment(table, view) }}{% endcall %}
+    <div id="table"></div>
+  </main>
+  <script type="module">
+    import { mountLargeTable } from "LARGE_STATIC_URL/large_table.js";
+
+    window.largeTable = mountLargeTable(document.getElementById("table"), {
+      infoUrl: "INFO_URL",
+      readUrl: "READ_URL",
+      statsUrl: "STATS_URL",
+      cancelUrl: "CANCEL_URL",
+    });
+  </script>
+</body>
+</html>
+"""
+    .replace("LARGE_STATIC_URL", LARGE_STATIC_URL)
+    .replace("INFO_URL", INFO_URL)
+    .replace("READ_URL", READ_URL)
+    .replace("STATS_URL", STATS_URL)
+    .replace("CANCEL_URL", CANCEL_URL)
+)
 
 
 def tall_frame() -> pl.DataFrame:
@@ -173,6 +224,29 @@ def page(_request: Request) -> HTMLResponse:
         ``window.columnIndex`` the column index's handle.
     """
     return HTMLResponse(PAGE)
+
+
+def theme_page(request: Request) -> HTMLResponse:
+    """Return the page showing the htmx table of ``demo_app`` above the large table.
+
+    The htmx table comes with its first fragment and needs no request; it
+    is there only to be compared with the large table.
+
+    Parameters
+    ----------
+    request : Request
+        Current request.
+
+    Returns
+    -------
+    HTMLResponse
+        The page, whose ``window.largeTable`` is the large table's handle.
+    """
+    config = demo_config()
+    frame = demo_frame()
+    view = apply_state(frame, parse_state({}, config), config, summarize_table(frame, config))
+    templates: Jinja2Templates = request.app.state.templates
+    return templates.TemplateResponse(request, "theme.html", {"table": config, "view": view})
 
 
 def info(request: Request) -> JSONResponse:
@@ -267,21 +341,29 @@ def create_large_app(reader: LargeTableReader) -> Starlette:
     Returns
     -------
     Starlette
-        The app serving the page at ``/``, the reader at ``INFO_URL``,
-        ``READ_URL``, ``STATS_URL``, and ``CANCEL_URL``, and ``STATIC_DIR`` at
-        ``LARGE_STATIC_URL``.
+        The app serving the page at ``/``, both tables at ``THEME_URL``, the
+        reader at ``INFO_URL``, ``READ_URL``, ``STATS_URL``, and
+        ``CANCEL_URL``, ``STATIC_DIR`` at ``LARGE_STATIC_URL``, the htmx
+        table's static files at ``DATATABLE_STATIC_URL``, and htmx under
+        ``/static``.
     """
+    environment = Environment(loader=DictLoader({"theme.html": THEME_PAGE}), autoescape=True)
+    configure_environment(environment, static_url=DATATABLE_STATIC_URL)
     app = Starlette(
         routes=[
             Route("/", page),
+            Route(THEME_URL, theme_page),
             Route(INFO_URL, info),
             Route(READ_URL, read, methods=["POST"]),
             Route(STATS_URL, stats, methods=["POST"]),
             Route(CANCEL_URL, cancel, methods=["POST"]),
             Mount(LARGE_STATIC_URL, StaticFiles(directory=STATIC_DIR)),
+            Mount(DATATABLE_STATIC_URL, StaticFiles(directory=TABLE_STATIC_DIR)),
+            Mount("/static", StaticFiles(directory=DEMO_DIR / "demo_static")),
         ]
     )
     app.state.reader = reader
+    app.state.templates = Jinja2Templates(env=environment)
     return app
 
 
