@@ -98,6 +98,8 @@ def _scroll(page: Page, script: str) -> None:
 
 def test_first_read_is_the_view_widened(page: Page, large_server_url: str) -> None:
     """The first read asks for the rows in view and 1,000 more, and all 6 columns (cut at the end)."""
+    # Wide enough for the column index and all 6 columns beside it.
+    page.set_viewport_size({"width": 1600, "height": 720})
     bodies = _read_bodies(page)
     _open(page, large_server_url)
 
