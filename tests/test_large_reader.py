@@ -14,6 +14,7 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+from polars.lazyframe.in_process import InProcessQuery
 
 from awesome_datatable.formatting import dtype_label, format_value
 from awesome_datatable_large import CancelledResponse, ReadRequest, ReadResponse
@@ -271,6 +272,36 @@ def test_cancel_of_a_read_that_is_not_running_does_nothing(
 
     assert reader.cancel(3) is False
     assert reader.cancel(99) is False
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_cancel_that_meets_the_result_wins(
+    reader: LargeTableReader, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """A cancel right after polars ends the read cancels it: the result is dropped.
+
+    ``cancel`` runs between ``fetch`` receiving the result (or the error) and
+    ``read`` returning it, the race that the lock of the reader settles.
+    """
+    fetch = InProcessQuery.fetch
+    cancels: list[bool] = []
+
+    def fetch_then_cancel(query: InProcessQuery) -> pl.DataFrame | None:
+        frame = fetch(query)
+        if frame is None:
+            return None
+        cancels.append(reader.cancel(4))
+        if fails:
+            raise pl.exceptions.ComputeError("read failed")
+        return frame
+
+    monkeypatch.setattr(InProcessQuery, "fetch", fetch_then_cancel)
+
+    response = reader.read(ReadRequest(seq=4, rows=(0, 10), columns=(0, 3)))
+
+    assert cancels == [True]
+    assert response == CancelledResponse(seq=4)
+    assert reader.cancel(4) is False
 
 
 def test_a_later_read_of_the_same_seq_replaces_the_earlier(cache_dir: Path) -> None:

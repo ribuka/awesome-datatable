@@ -296,24 +296,54 @@ class LargeTableReader:
             self._running[seq] = running
         ended = False
         try:
-            while True:
-                if running.cancelled.is_set():
-                    return None
+            while not running.cancelled.is_set():
                 try:
                     frame = query.fetch()
-                except BaseException:
+                except Exception:
                     ended = True
-                    raise
+                    if self._settle(seq, running):
+                        raise
+                    return None
                 if frame is not None:
                     ended = True
-                    return frame
+                    return frame if self._settle(seq, running) else None
                 running.cancelled.wait(POLL_INTERVAL)
+            return None
         finally:
-            with self._lock:
-                if self._running.get(seq) is running:
-                    del self._running[seq]
             if not ended:
+                self._settle(seq, running)
                 _keep_until_ended(query)
+
+    def _settle(self, seq: int, running: _RunningRead) -> bool:
+        """Decide whether a read ends with its result or as cancelled.
+
+        Parameters
+        ----------
+        seq : int
+            ``seq`` of the request.
+        running : _RunningRead
+            The read.
+
+        Returns
+        -------
+        bool
+            ``False`` if ``cancel`` took the read first; otherwise ``True``,
+            after the read is removed from the running reads so that a later
+            ``cancel`` of ``seq`` finds nothing.
+
+        Notes
+        -----
+        ``cancel`` takes a read and marks it under the same lock, so a read
+        whose result arrives while it is cancelled is either cancelled
+        (``cancel`` returns ``True``) or ended (``cancel`` returns
+        ``False``), never both.
+        """
+        with self._lock:
+            if running.cancelled.is_set():
+                return False
+            if self._running.get(seq) is running:
+                del self._running[seq]
+            return True
 
     def cancel(self, seq: int) -> bool:
         """Cancel the read of a ``seq`` that is running.
@@ -337,8 +367,8 @@ class LargeTableReader:
         """
         with self._lock:
             running = self._running.pop(seq, None)
-        if running is None:
-            return False
-        running.cancelled.set()
+            if running is None:
+                return False
+            running.cancelled.set()
         running.query.cancel()
         return True

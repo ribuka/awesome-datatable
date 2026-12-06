@@ -171,6 +171,7 @@ JSON で受ける。部品が dataclass との変換を持つ。
     - 理由：`InProcessQuery.cancel()` は「できるときに止める」で、すぐ止まるとは限らない。画面はもう要らない応答を待たない。最悪の場合、止まるまでの間 polars が CPU を使い続けるが、画面の応答は遅れない。
   - 同じ `seq` の読み出しが 2 つ同時に来たときは、後のものが先のものを置き換える（`cancel` は後のものを止め、先のものは最後まで動いて応答を返す）。
   - `read`・`cancel`・`info` は別々のスレッドから同時に呼んでよい。`seq` → 実行中の読み出しの表は `threading.Lock` で守る。
+  - `cancel` が `True` を返した読み出しは、必ず `CancelledResponse` を返す。`cancel` が読み出しを表から取って印を付けることと、`read` が結果（または例外）を受け取った後に印を見て表から外すことを同じロックの中で行い、結果を受け取った直後に `cancel` が来た競合では、どちらか先にロックを取ったほうに決める（PR #45 のレビューの指摘。`tests/test_large_reader.py` が `fetch` の直後に `cancel` を割り込ませて確かめる）。
   - 取り消した（または待つのをやめた）`InProcessQuery` は、polars が終わるまで別のスレッド（daemon）が `fetch_blocking()` で持ち、結果や例外は捨てる。
     - 理由：polars 2.0.0 では、実行中のクエリの `InProcessQuery` を捨てると、クエリが終わって結果を送るときに panic し（`exitable.rs` の `SendError`）、rayon がプロセスごと止める（2-2 で再現した。取り消しの有無によらない）。`tests/test_large_reader.py` が別のプロセスで、取り消した後にリーダーを捨ててもプロセスが落ちないことを確かめる。
 - JS は、新しい要求を出すときに古い `fetch` を `AbortController` で止め、`seq` が最新でない応答を捨てる（2-3）。

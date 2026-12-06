@@ -803,7 +803,9 @@ reading (a file that cannot be read, and so on) are raised by `read`.
 `cancel(seq)` stops the read of `seq` that is running: `read` then returns
 `CancelledResponse(seq)` at once, without waiting for polars to stop, and
 polars stops the query at its earliest convenience. A `seq` whose read has
-ended, or never started, is not cancelled (`False`). Of two reads of the
+ended, or never started, is not cancelled (`False`); a read for which
+`cancel` returned `True` always returns `CancelledResponse`, even when its
+result arrived at the same time. Of two reads of the
 same `seq` at the same time, the later replaces the earlier, and `cancel`
 stops the later. The component only offers this entry: stopping work that
 does not stop (by killing a child process that reads) is the application's
