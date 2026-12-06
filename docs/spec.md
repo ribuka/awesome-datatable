@@ -177,6 +177,22 @@ JSON で受ける。部品が dataclass との変換を持つ。
 - 大規模用の部品は、これらを写さず `awesome_datatable` のものを使う。
   - 理由：意味を一か所に保つため。
   - 今の表の公開 API とテストを変えずに共有できる形に切り出すのは 2-1 でする。
+- 大規模用の部品（`reader.py`）が `awesome_datatable` から使う関数（2-1 で決定）：
+  - `query.filter_condition(state, searched, schema)`：フィルタと検索の条件式の芯。
+    - `filter_expression(state, config, schema)` の本体を移したもの。違いは、全体の検索で探す列を `search_columns(config, schema)` で求めず、引数 `searched`（列名の並び）で受けることだけ。`filter_expression` は `filter_condition(state, search_columns(config, schema), schema)` を返すだけにした。
+    - 理由：大規模用の部品には `TableConfig` が無い（列の設定はスキーマから自動）ので、`TableConfig` なしで今の表と同じ意味を使うため。
+    - 使うのは `TableState` の `search`・`text`・`equals`・`ranges`・`nulls` だけで、`sort_by`・`descending`・`absolute`・`page`・`page_size`・`parts` は読まない。
+  - `state.parse_bound(text, kind)`：範囲の境界の文字列の読み方。`kind` は `"number"` か `"datetime"`。
+    - 空（前後の空白を除いて）なら `None`、`"datetime"` は `datetime.fromisoformat`、`"number"` は整数で書かれていれば `int`（整数の列と精度を落とさず比べる）、そうでなければ `float`。読めなければ `ValueError` をそのまま上げる。
+    - 今の表の `_parse_bound(raw, column, key)` はこれを呼び、`ValueError` を今と同じ `invalid bound for {key!r}: {raw!r}` に包み直す。
+    - 理由：大規模用の部品は境界を JSON の文字列で受ける（JS の数値は 2⁵³ を超える整数の精度を失う）ので、同じ読み方を `ColumnConfig` なしで使うため。
+  - 変えずにそのまま使うもの（すでに `TableConfig` に依存しない）：`bounds.bound_condition`（整数の範囲での比較）、`dtypes.py` の型の表（`INTEGER_BITS`・`integer_range`・`UNSIGNED_TYPES`・`SHORT_TYPE_NAMES`・`physical_type`）、`formatting.format_value`・`formatting.dtype_label`（読み出しの応答の値と型の名前）、`query.search_terms`。
+- 2-1 の切り出し方の決定（[auto]）：
+  - `filter_condition` は別のモジュールでなく `query.py` の中に置く。理由：既存のテストが `awesome_datatable.query` から `filter_expression`・`search_columns`・`search_terms` を import しているので、別のモジュールへ移すとテストを変えるか、AGENTS.md が禁じる再 export が要る。
+  - フィルタの状態に新しい dataclass を作らず、公開の `TableState` のフィルタのフィールドを使う。理由：意味が同じフィールドを二重に定義しないため。大規模用の部品は JSON から `TableState` を作り、並べ替えやページのフィールドは既定値のまま持つ。
+  - `parse_bound` は `bounds.py` でなく `state.py` に置き、`_parse_bound` はそれを包む。理由：`bounds.py` に置くと `bounds.py` → `state.py`（`Bound`）→ `bounds.py` の循環になる。
+  - `filter_condition` と `parse_bound` は `awesome_datatable` の `__all__` に足さない（`filter_expression`・`search_terms` と同じくモジュールの中の関数）。理由：`__all__` を変えると今の表の公開 API が変わる。
+  - テストは新しい `tests/test_shared_filters.py` に置き、既存のテストのファイルは変えない。
 - CSS は、今の表と同じ名前の `--dt-*` 変数を使い、ページが今の表と同じ変数を上書きすれば両方の見た目が変わるようにする（2-7）。
 
 ## 計測の条件とゲート①
