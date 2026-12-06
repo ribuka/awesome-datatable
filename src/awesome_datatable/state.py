@@ -126,6 +126,39 @@ class TableState:
         return any(name in filters for filters in (self.text, self.equals, self.ranges, self.nulls))
 
 
+def parse_bound(text: str, kind: Literal["number", "datetime"]) -> Bound:
+    """Parse one range bound written as text.
+
+    Parameters
+    ----------
+    text : str
+        Bound as text; blank (after stripping whitespace) means an open bound.
+    kind : {"number", "datetime"}
+        Value type of the bound: an ISO 8601 date and time for
+        ``"datetime"``, a number otherwise.
+
+    Returns
+    -------
+    Bound
+        Parsed bound, or ``None`` for a blank text. A ``"number"`` bound
+        written as an integer (``INTEGER``) stays an ``int`` so that it keeps
+        its precision against integer columns; any other number is a
+        ``float``.
+
+    Raises
+    ------
+    ValueError
+        If the text cannot be parsed, as raised by ``int``, ``float``, or
+        ``datetime.fromisoformat``.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return None
+    if kind == "datetime":
+        return datetime.fromisoformat(stripped)
+    return int(stripped) if INTEGER.fullmatch(stripped) else float(stripped)
+
+
 def _parse_bound(raw: str, column: ColumnConfig, key: str) -> Bound:
     """Parse one range bound from a query parameter.
 
@@ -141,22 +174,15 @@ def _parse_bound(raw: str, column: ColumnConfig, key: str) -> Bound:
     Returns
     -------
     Bound
-        Parsed bound, or ``None`` for a blank value. A ``"number"`` bound
-        written as an integer stays an ``int`` so that it keeps its precision
-        against integer columns.
+        Parsed bound (``parse_bound``), or ``None`` for a blank value.
 
     Raises
     ------
     ValueError
         If the value cannot be parsed.
     """
-    text = raw.strip()
-    if not text:
-        return None
     try:
-        if column.filter == "datetime":
-            return datetime.fromisoformat(text)
-        return int(text) if INTEGER.fullmatch(text) else float(text)
+        return parse_bound(raw, "datetime" if column.filter == "datetime" else "number")
     except ValueError as error:
         raise ValueError(f"invalid bound for {key!r}: {raw!r}") from error
 

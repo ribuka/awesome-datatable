@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import polars as pl
@@ -129,6 +129,64 @@ def _contains(name: str, term: str) -> pl.Expr:
     return pl.col(name).cast(pl.String).str.to_lowercase().str.contains(term, literal=True)
 
 
+def filter_condition(
+    state: TableState, searched: Sequence[str], schema: Mapping[str, pl.DataType]
+) -> pl.Expr:
+    """Return the expression selecting the rows that match a state's filters.
+
+    The core of ``filter_expression`` without ``TableConfig``: the columns of
+    the search of the whole table are given instead of derived from the
+    settings, so a table without ``TableConfig`` filters with the same
+    meaning.
+
+    Parameters
+    ----------
+    state : TableState
+        State whose column names have been validated. Only its filters are
+        read (``search``, ``text``, ``equals``, ``ranges``, and ``nulls``);
+        ``sort_by``, ``descending``, ``absolute``, ``page``, ``page_size``,
+        and ``parts`` do not change the result.
+    searched : Sequence[str]
+        Columns the search of the whole table looks in; when empty, a search
+        with any word matches no row.
+    schema : Mapping[str, pl.DataType]
+        Column types of the filtered frame, which decide the type of the
+        range bounds (``bound_condition``).
+
+    Returns
+    -------
+    pl.Expr
+        Boolean expression combining every filter with AND. A column search
+        matches a value containing each of its words (``search_terms``) as
+        plain text, in any order and case; the search of the whole table
+        matches a row whose ``searched`` columns hold each word, each in any
+        of them; a ``"choice"`` filter matches any of its values. Null values
+        match no search, value, or bound, so those filters drop them; a null
+        filter keeps only the null values (``"is_null"``) or drops them
+        (``"is_not_null"``).
+    """
+    conditions = [pl.lit(True)]
+    for term in search_terms(state.search):
+        conditions.append(
+            pl.any_horizontal(_contains(name, term) for name in searched)
+            if searched
+            else pl.lit(False)
+        )
+    for name, text in state.text.items():
+        conditions.extend(_contains(name, term) for term in search_terms(text))
+    for name, values in state.equals.items():
+        conditions.append(pl.col(name).cast(pl.String).is_in(values))
+    for name, (lower, upper) in state.ranges.items():
+        if lower is not None:
+            conditions.append(bound_condition(name, lower, schema[name], lower=True))
+        if upper is not None:
+            conditions.append(bound_condition(name, upper, schema[name], lower=False))
+    for name, null_filter in state.nulls.items():
+        column = pl.col(name)
+        conditions.append(column.is_null() if null_filter == "is_null" else column.is_not_null())
+    return pl.all_horizontal(conditions).fill_null(False)
+
+
 def filter_expression(
     state: TableState, config: TableConfig, schema: Mapping[str, pl.DataType]
 ) -> pl.Expr:
@@ -156,29 +214,10 @@ def filter_expression(
         them (no row without such a column); a ``"choice"`` filter matches
         any of its values. Null values match no search, value, or bound, so
         those filters drop them; a null filter keeps only the null values
-        (``"is_null"``) or drops them (``"is_not_null"``).
+        (``"is_null"``) or drops them (``"is_not_null"``). The expression is
+        ``filter_condition`` with ``search_columns`` as the searched columns.
     """
-    conditions = [pl.lit(True)]
-    searched = search_columns(config, schema)
-    for term in search_terms(state.search):
-        conditions.append(
-            pl.any_horizontal(_contains(name, term) for name in searched)
-            if searched
-            else pl.lit(False)
-        )
-    for name, text in state.text.items():
-        conditions.extend(_contains(name, term) for term in search_terms(text))
-    for name, values in state.equals.items():
-        conditions.append(pl.col(name).cast(pl.String).is_in(values))
-    for name, (lower, upper) in state.ranges.items():
-        if lower is not None:
-            conditions.append(bound_condition(name, lower, schema[name], lower=True))
-        if upper is not None:
-            conditions.append(bound_condition(name, upper, schema[name], lower=False))
-    for name, null_filter in state.nulls.items():
-        column = pl.col(name)
-        conditions.append(column.is_null() if null_filter == "is_null" else column.is_not_null())
-    return pl.all_horizontal(conditions).fill_null(False)
+    return filter_condition(state, search_columns(config, schema), schema)
 
 
 def absolute_sortable(config: TableConfig, schema: Mapping[str, pl.DataType]) -> frozenset[str]:
