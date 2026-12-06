@@ -160,6 +160,45 @@ def test_wheel_moves_a_scaled_table_by_rows(page: Page, large_server_url: str) -
     _wait_for(page, lambda: _top_row(page) == 500003)
 
 
+def test_wheel_moves_a_row_where_a_pixel_spans_rows(page: Page, large_server_url: str) -> None:
+    """With 100,000,000 rows (about 12 rows a pixel), one row of wheel moves one row, not the box's pixels."""
+    total_rows = 100_000_000
+
+    def answer_info(route: Route) -> None:
+        """Answer a table of 100,000,000 rows by one column."""
+        route.fulfill(json={"total_rows": total_rows, "total_columns": 1, "columns": [{"name": "row", "type": "i64"}]})
+
+    def answer_read(route: Route) -> None:
+        """Answer each row's position as its cell."""
+        body = json.loads(route.request.post_data)
+        start, stop = body["rows"]
+        route.fulfill(
+            json={
+                "seq": body["seq"],
+                "total_rows": total_rows,
+                "total_columns": 1,
+                "rows": [start, stop],
+                "columns": [{"name": "row", "type": "i64"}],
+                "cells": [[str(row) for row in range(start, stop)]],
+            }
+        )
+
+    page.route("**/large/info", answer_info)
+    page.route(f"**{READ_URL}", answer_read)
+    _open(page, large_server_url)
+    page.evaluate("() => window.largeTable.scrollToRow(50000000)")
+    expect(_cell(page, 50000000, 0)).to_have_text("50000000")
+    row_height = _box(_cell(page, 50000000, 0))["height"]
+    page.locator(".dt-large-grid").hover()
+
+    for row in range(50000001, 50000004):
+        page.mouse.wheel(0, row_height)
+        expect(_cell(page, row, 0)).to_have_text(str(row))
+        _wait_for(page, lambda row=row: _top_row(page) == row)
+    _next_frames(page)
+    assert _top_row(page) == 50000003
+
+
 @pytest.mark.large_table("wide")
 def test_wide_table_scrolls_to_a_column(page: Page, large_server_url: str) -> None:
     """``scrollToColumn`` puts a column just right of the row numbers, drawing only the cells in view."""

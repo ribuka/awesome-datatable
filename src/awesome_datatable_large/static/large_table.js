@@ -574,7 +574,16 @@ export function mountLargeTable(root, options) {
       return;
     }
     const unit = (axis) => [1, axis.size, axis.dataLength()][event.deltaMode] ?? 1;
-    const before = [scroll.scrollTop, scroll.scrollLeft];
+    // Where the table is: the scroll position and the first row and column.
+    // On a scaled axis a row (column) can move while the position stays,
+    // when the browser rounds the position to the same pixel.
+    const place = () => [
+      scroll.scrollTop,
+      scroll.scrollLeft,
+      rowsAxis.locate(scroll.scrollTop).first,
+      columnsAxis.locate(scroll.scrollLeft).first,
+    ];
+    const before = place();
     if (rowsAxis.scaled()) {
       wheelRows += (event.deltaY * unit(rowsAxis)) / rowsAxis.size;
       const steps = Math.trunc(wheelRows);
@@ -596,7 +605,7 @@ export function mountLargeTable(root, options) {
       scroll.scrollLeft += event.deltaX * unit(columnsAxis);
     }
     // Let the page scroll when the table cannot move that way any more.
-    const moved = scroll.scrollTop !== before[0] || scroll.scrollLeft !== before[1];
+    const moved = place().some((value, i) => value !== before[i]);
     if (moved || wheelRows !== 0 || wheelColumns !== 0) {
       event.preventDefault();
     }
