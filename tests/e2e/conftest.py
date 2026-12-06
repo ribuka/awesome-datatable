@@ -6,15 +6,25 @@ import socket
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 import uvicorn
 from demo_app import create_app, demo_config
+from large_demo_app import (
+    create_large_app,
+    no_columns_frame,
+    no_rows_frame,
+    tall_frame,
+    wide_frame,
+)
 from playwright.sync_api import ConsoleMessage, Error, Page, Route
+from starlette.applications import Starlette
 
 from awesome_datatable import TableConfig
+from awesome_datatable_large.reader import LargeTableReader
 
 STARTUP_TIMEOUT_S = 30.0
 SHUTDOWN_TIMEOUT_S = 30.0
@@ -43,28 +53,27 @@ def table_config(request: pytest.FixtureRequest) -> TableConfig:
     return replace(demo_config(), **changes)
 
 
-@pytest.fixture
-def server_url(table_config: TableConfig) -> Iterator[str]:
-    """Serve the demo app with uvicorn in a background thread.
+@contextmanager
+def _serve(app: Starlette) -> Iterator[str]:
+    """Serve an app with uvicorn in a background thread.
 
     The listening socket is bound before the server starts, so the port is
     reserved without a race.
 
     Parameters
     ----------
-    table_config : TableConfig
-        Settings of the served table.
+    app : Starlette
+        The app to serve.
 
     Yields
     ------
     str
-        Base URL of the running server, whose page ``/`` shows the table;
-        the server stops on exit.
+        Base URL of the running server; the server stops on exit.
     """
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(table_config), log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]})
     thread.start()
     try:
@@ -78,6 +87,101 @@ def server_url(table_config: TableConfig) -> Iterator[str]:
         server.should_exit = True
         thread.join(SHUTDOWN_TIMEOUT_S)
         sock.close()
+
+
+@pytest.fixture
+def server_url(table_config: TableConfig) -> Iterator[str]:
+    """Serve the demo app with uvicorn in a background thread.
+
+    Parameters
+    ----------
+    table_config : TableConfig
+        Settings of the served table.
+
+    Yields
+    ------
+    str
+        Base URL of the running server, whose page ``/`` shows the table;
+        the server stops on exit.
+    """
+    with _serve(create_app(table_config)) as url:
+        yield url
+
+
+@pytest.fixture(scope="session")
+def large_parquet_files(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    """Write the tall and the wide demo tables to Parquet files once.
+
+    Parameters
+    ----------
+    tmp_path_factory : pytest.TempPathFactory
+        Factory of the session's temporary directories.
+
+    Returns
+    -------
+    dict[str, Path]
+        The file of ``tall_frame`` (``"tall"``) and of ``wide_frame``
+        (``"wide"``).
+    """
+    directory = tmp_path_factory.mktemp("large_tables")
+    files = {"tall": directory / "tall.parquet", "wide": directory / "wide.parquet"}
+    tall_frame().write_parquet(files["tall"])
+    wide_frame().write_parquet(files["wide"])
+    return files
+
+
+@pytest.fixture
+def large_reader(
+    request: pytest.FixtureRequest, large_parquet_files: dict[str, Path], tmp_path: Path
+) -> LargeTableReader:
+    """Return the reader of the large demo table of a test.
+
+    The closest ``large_table`` marker chooses the table, such as
+    ``@pytest.mark.large_table("wide")``: ``"tall"`` (the default) and
+    ``"wide"`` are Parquet files, ``"no_rows"`` (0 rows by 3 columns) and
+    ``"no_columns"`` (3 rows by 0 columns) are lazy frames.
+
+    Parameters
+    ----------
+    request : pytest.FixtureRequest
+        Request of the test.
+    large_parquet_files : dict[str, Path]
+        Files of the tall and the wide tables.
+    tmp_path : Path
+        Temporary directory of the test, under which the cache directory is.
+
+    Returns
+    -------
+    LargeTableReader
+        The reader of the chosen table.
+    """
+    marker = request.node.get_closest_marker("large_table")
+    kind = "tall" if marker is None else marker.args[0]
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    if kind in large_parquet_files:
+        return LargeTableReader([large_parquet_files[kind]], cache_dir=cache_dir)
+    frames = {"no_rows": no_rows_frame, "no_columns": no_columns_frame}
+    return LargeTableReader(frames[kind](), cache_dir=cache_dir, cache_key=kind)
+
+
+@pytest.fixture
+def large_server_url(large_reader: LargeTableReader) -> Iterator[str]:
+    """Serve the large demo app over the test's table.
+
+    Parameters
+    ----------
+    large_reader : LargeTableReader
+        Reader of the served table.
+
+    Yields
+    ------
+    str
+        Base URL of the running server, whose page ``/`` mounts the table;
+        the server stops on exit.
+    """
+    with _serve(create_large_app(large_reader)) as url:
+        yield url
 
 
 @pytest.fixture

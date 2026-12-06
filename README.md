@@ -93,7 +93,9 @@ The large table's paths are under `src/awesome_datatable_large/`.
 
 | Path | Contents | polars |
 | --- | --- | --- |
-| `__init__.py` | Re-exports the names of `messages.py` (`__all__`). | Not imported |
+| `__init__.py` | Re-exports `STATIC_DIR` and the names of `messages.py` (`__all__`). | Not imported |
+| `assets.py` | `STATIC_DIR`: the directory of `large_table.js` and `large_table.css`. | Not imported |
+| `static/large_table.js`, `static/large_table.css` | The page of the table: `mountLargeTable` (an ES module) draws the cells in view with virtual scrolling both ways, reads the range in view widened, drops stale responses, and cancels reads no longer needed; the look (every class starts with `dt-large`). | Not imported |
 | `messages.py` | The requests and responses and their JSON values: `ReadRequest`, `ReadResponse`, `ColumnInfo`, `TableInfo`, `CancelRequest`, `CancelledResponse`. | Not imported |
 | `reader.py` | `LargeTableReader`: reads a range of rows by a range of columns of a `LazyFrame` or of Parquet files, and cancels a running read. Not re-exported by `__init__.py`. | Imported |
 
@@ -716,8 +718,9 @@ and its measurements are in `docs/spec.md`.
 
 The package is split in two:
 
-- `awesome_datatable_large` itself (`messages.py`) imports neither polars
-  nor `awesome_datatable`: the requests and responses and their JSON values.
+- `awesome_datatable_large` itself imports neither polars nor
+  `awesome_datatable`: the requests and responses and their JSON values
+  (`messages.py`), and `STATIC_DIR` with the page's script and stylesheet.
   A process that must not load polars (the UI process of an application
   that reads in a child process) uses only this part
   (`tests/test_large_imports.py` checks it in a new process).
@@ -810,6 +813,102 @@ same `seq` at the same time, the later replaces the earlier, and `cancel`
 stops the later. The component only offers this entry: stopping work that
 does not stop (by killing a child process that reads) is the application's
 part.
+
+### Page
+
+Serve `STATIC_DIR` with the web framework's own means (as
+`awesome_datatable.STATIC_DIR`), load the stylesheet, and mount the table
+on an empty element of the page with the script, an ES module:
+
+```python
+from awesome_datatable_large import STATIC_DIR
+
+app.mount("/static/large", StaticFiles(directory=STATIC_DIR), name="large")
+```
+
+```html
+<link rel="stylesheet" href="/static/large/large_table.css">
+<div id="table"></div>
+<script type="module">
+  import { mountLargeTable } from "/static/large/large_table.js";
+
+  const table = mountLargeTable(document.getElementById("table"), {
+    infoUrl: "/large/info",     // GET  -> TableInfo
+    readUrl: "/large/read",     // POST ReadRequest -> ReadResponse or CancelledResponse
+    cancelUrl: "/large/cancel", // POST CancelRequest (its response is not read)
+  });
+</script>
+```
+
+- The three URLs are required; the application decides the routes (see
+  [Routes of an application](#routes-of-an-application)). The `POST`s send
+  `Content-Type: application/json`.
+- The element gets the classes `dt-root` and `dt-large`, so the `--dt-*`
+  variables set on `.dt-root` change it as they change the htmx table
+  (whose script only looks at `[data-datatable]`).
+- The table reads `infoUrl` once, then shows every row and column by
+  scrolling both ways, drawing only the cells in view. The header (column
+  names and types) stays at the top, the row numbers (positions from 0, as
+  in the requests) at the left, and the corner shows the number of rows.
+- It reads the rows and columns in view widened by 1,000 rows above and
+  below and 50 columns on each side, cut at the table's ends, unless the
+  range in view is held already or on its way. It keeps only the last
+  range received. Before sending a new read while one is on its way, it
+  aborts that `fetch` and posts its `seq` to `cancelUrl`.
+- A response whose `seq` is not the latest is dropped, and so is
+  `{"cancelled": true}`. A read that fails (a status other than 2xx, a
+  network error, or a body that is not JSON) is logged with
+  `console.error` and shows `Failed to load rows.` until a read succeeds;
+  the next scroll reads again. `Failed to load the table.` shows when
+  `infoUrl` fails.
+- A table higher or wider than 8,000,000 pixels maps the scroll position
+  to rows (columns) by ratio, since browsers cap the size of an element;
+  scrolling to the end still shows the last row (column). On such an axis
+  the wheel and the arrow and page keys move by whole rows (columns).
+- A table without rows shows its header only; one without columns shows
+  its row numbers only. Neither reads.
+
+The handle that `mountLargeTable` returns:
+
+| Member | Use |
+| --- | --- |
+| `ready` | A `Promise` resolved with the `TableInfo` JSON once it is received; rejected when `infoUrl` fails. |
+| `scrollToColumn(position)` | Shows the column just right of the row numbers; the rows in view stay. |
+| `scrollToRow(row)` | Shows the row at the top; the columns in view stay. |
+| `cancel()` | Aborts the read on its way, if any, and posts its cancel. |
+| `destroy()` | Cancels, stops listening (events and `ResizeObserver`), and empties the element. |
+
+Elements and classes of the large table:
+
+| Selector | Element |
+| --- | --- |
+| `.dt-root.dt-large` | The element the application gave; `aria-busy="true"` while a read is on its way. |
+| `.dt-large-status` | `role="status"`: `Failed to load rows.` or `Failed to load the table.`; empty otherwise. |
+| `.dt-large-scroll` | Scroll box (as high as `--dt-max-height` at most, focusable). |
+| `.dt-large-spacer` | Size of the whole table (at most 8,000,000 pixels each way). |
+| `.dt-large-grid` | The cells in view (`role="grid"`, `aria-rowcount` = rows + 1, `aria-colcount` = columns + 1), held in the box while it scrolls. |
+| `.dt-large-row` | A line (`role="row"`, `aria-rowindex`: 1 for the header, the row's position + 2 for a row). |
+| `.dt-large-head`, `.dt-large-corner`, `.dt-large-colhead` | Header line, its corner with the number of rows, and a column's header (`role="columnheader"`, `aria-colindex`: 1 for the corner, the column's position + 2). |
+| `.dt-large-name`, `.dt-large-type` | Column name and type in a header (the number and `rows` in the corner). |
+| `.dt-large-index` | Row number (`role="rowheader"`, `aria-colindex="1"`). |
+| `.dt-large-cell` | A value (`role="gridcell"`, `aria-colindex`), on one line with an ellipsis and its whole text in `title`. |
+| `.dt-large-null`, `.dt-large-pending` | An empty cell of a missing value, and of a value not received yet. |
+| `.dt-large-probe` | Hidden elements sized by the variables, which the script measures. |
+
+The large table uses `--dt-fg`, `--dt-muted`, `--dt-border`, `--dt-bg`,
+`--dt-header-bg`, `--dt-row-hover-bg`, `--dt-danger`, `--dt-radius`,
+`--dt-font`, `--dt-font-size`, `--dt-mono-font`, `--dt-col-width` (width of
+each column), and `--dt-max-height` (height of the scroll box) as the htmx
+table does (see [CSS variables](#css-variables); the dark scheme is not
+there yet), and two of its own:
+
+| Variable | Use |
+| --- | --- |
+| `--dt-large-row-height` | Height of a row (default `1.75rem`); the header is two rows high. |
+| `--dt-large-index-width` | Width of the row number column (default `7rem`). |
+
+The script reads them in pixels before drawing and again when the
+element's size changes.
 
 ### Routes of an application
 

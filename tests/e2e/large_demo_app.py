@@ -1,0 +1,251 @@
+"""A Starlette app serving one large table to the E2E tests.
+
+It is only for the tests: one page that mounts ``large_table.js`` over a
+``LargeTableReader``, the routes of the reader (``/large/info``,
+``/large/read``, ``/large/cancel``), and ``awesome_datatable_large``'s
+static files. Run by hand over Parquet files with
+``uv run --directory tests/e2e -m large_demo_app <file>... --cache-dir <dir>``
+(the paths are read from ``tests/e2e``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from collections.abc import Sequence
+from pathlib import Path
+
+import polars as pl
+import uvicorn
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from awesome_datatable_large import STATIC_DIR, CancelRequest, ReadRequest
+from awesome_datatable_large.reader import LargeTableReader
+
+LARGE_STATIC_URL = "/static/large"
+INFO_URL = "/large/info"
+READ_URL = "/large/read"
+CANCEL_URL = "/large/cancel"
+# Rows of the tall demo table: 1,000,000 rows of 28px are higher than the
+# 8,000,000px that large_table.js scrolls without mapping by ratio.
+TALL_ROWS = 1_000_000
+# Rows and columns of the wide demo table.
+WIDE_ROWS = 200
+WIDE_COLUMNS = 2_000
+
+PAGE = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Large table</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="{LARGE_STATIC_URL}/large_table.css">
+</head>
+<body>
+  <main>
+    <h1>Large table</h1>
+    <div id="table"></div>
+  </main>
+  <script type="module">
+    import {{ mountLargeTable }} from "{LARGE_STATIC_URL}/large_table.js";
+
+    window.largeTable = mountLargeTable(document.getElementById("table"), {{
+      infoUrl: "{INFO_URL}",
+      readUrl: "{READ_URL}",
+      cancelUrl: "{CANCEL_URL}",
+    }});
+  </script>
+</body>
+</html>
+"""
+
+
+def tall_frame() -> pl.DataFrame:
+    """Return the tall demo table: ``TALL_ROWS`` rows by 6 columns.
+
+    Returns
+    -------
+    pl.DataFrame
+        ``row`` (the row's position, int64), ``value`` (float), ``name``
+        (string), ``time`` (datetime), ``flag`` (bool), and ``maybe``
+        (int64, missing on every third row).
+    """
+    row = pl.int_range(TALL_ROWS, dtype=pl.Int64)
+    return pl.select(
+        row=row,
+        value=row.cast(pl.Float64) / 4,
+        name=pl.format("name-{}", row),
+        time=pl.datetime(2026, 1, 1) + pl.duration(seconds=row),
+        flag=row % 2 == 0,
+        maybe=pl.when(row % 3 == 0).then(None).otherwise(row),
+    )
+
+
+def wide_frame() -> pl.DataFrame:
+    """Return the wide demo table: ``WIDE_ROWS`` rows by ``WIDE_COLUMNS`` columns.
+
+    Returns
+    -------
+    pl.DataFrame
+        Columns ``c0000`` to ``c1999`` whose values are ``<row>-<column>``.
+    """
+    rows = pl.int_range(WIDE_ROWS).cast(pl.String)
+    return pl.select(
+        pl.concat_str(rows, pl.lit(f"-{column}")).alias(f"c{column:04d}")
+        for column in range(WIDE_COLUMNS)
+    )
+
+
+def no_rows_frame() -> pl.LazyFrame:
+    """Return a table of 0 rows by 3 columns.
+
+    Returns
+    -------
+    pl.LazyFrame
+        Columns ``a`` (int64), ``b`` (string), and ``c`` (float) without rows.
+    """
+    return pl.LazyFrame(schema={"a": pl.Int64, "b": pl.String, "c": pl.Float64})
+
+
+def no_columns_frame() -> pl.LazyFrame:
+    """Return a table of 3 rows by 0 columns.
+
+    Returns
+    -------
+    pl.LazyFrame
+        Three rows without columns.
+    """
+    return pl.DataFrame(height=3).lazy()
+
+
+def _reader(request: Request) -> LargeTableReader:
+    """Return the reader of the app serving a request."""
+    return request.app.state.reader
+
+
+def page(_request: Request) -> HTMLResponse:
+    """Return the page mounting the large table.
+
+    Returns
+    -------
+    HTMLResponse
+        The page, whose ``window.largeTable`` is the table's handle.
+    """
+    return HTMLResponse(PAGE)
+
+
+def info(request: Request) -> JSONResponse:
+    """Return the size of the table and its columns.
+
+    Parameters
+    ----------
+    request : Request
+        Current request.
+
+    Returns
+    -------
+    JSONResponse
+        ``TableInfo`` as JSON.
+    """
+    return JSONResponse(_reader(request).info().to_json())
+
+
+async def read(request: Request) -> JSONResponse:
+    """Read a range of rows by a range of columns on a worker thread.
+
+    Parameters
+    ----------
+    request : Request
+        Current request, whose body is a ``ReadRequest`` as JSON.
+
+    Returns
+    -------
+    JSONResponse
+        ``ReadResponse`` or ``CancelledResponse`` as JSON, or status 400 with
+        the error for an invalid request.
+    """
+    try:
+        read_request = ReadRequest.from_json(json.loads(await request.body()))
+    except ValueError as error:  # also invalid JSON
+        return JSONResponse({"error": str(error)}, status_code=400)
+    response = await run_in_threadpool(_reader(request).read, read_request)
+    return JSONResponse(response.to_json())
+
+
+async def cancel(request: Request) -> JSONResponse:
+    """Cancel the read of a ``seq``.
+
+    Parameters
+    ----------
+    request : Request
+        Current request, whose body is a ``CancelRequest`` as JSON.
+
+    Returns
+    -------
+    JSONResponse
+        ``{"cancelled": <bool>}``, or status 400 for an invalid request.
+    """
+    try:
+        cancel_request = CancelRequest.from_json(json.loads(await request.body()))
+    except ValueError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+    return JSONResponse({"cancelled": _reader(request).cancel(cancel_request.seq)})
+
+
+def create_large_app(reader: LargeTableReader) -> Starlette:
+    """Create the demo app showing a reader's table.
+
+    Parameters
+    ----------
+    reader : LargeTableReader
+        Reader of the table.
+
+    Returns
+    -------
+    Starlette
+        The app serving the page at ``/``, the reader at ``INFO_URL``,
+        ``READ_URL``, and ``CANCEL_URL``, and ``STATIC_DIR`` at
+        ``LARGE_STATIC_URL``.
+    """
+    app = Starlette(
+        routes=[
+            Route("/", page),
+            Route(INFO_URL, info),
+            Route(READ_URL, read, methods=["POST"]),
+            Route(CANCEL_URL, cancel, methods=["POST"]),
+            Mount(LARGE_STATIC_URL, StaticFiles(directory=STATIC_DIR)),
+        ]
+    )
+    app.state.reader = reader
+    return app
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Serve the demo app over Parquet files with uvicorn.
+
+    Parameters
+    ----------
+    argv : Sequence[str] or None
+        Command line arguments: the Parquet files, ``--cache-dir``, and
+        ``--port``; ``None`` reads ``sys.argv``.
+    """
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("files", nargs="+", type=Path, help="Parquet files read as one table")
+    parser.add_argument("--cache-dir", type=Path, required=True, help="existing directory for the caches")
+    parser.add_argument("--port", type=int, default=8000)
+    arguments = parser.parse_args(argv)
+    reader = LargeTableReader(
+        [os.fspath(path) for path in arguments.files], cache_dir=arguments.cache_dir
+    )
+    uvicorn.run(create_large_app(reader), host="127.0.0.1", port=arguments.port)
+
+
+if __name__ == "__main__":
+    main()
+

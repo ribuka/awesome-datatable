@@ -1,0 +1,180 @@
+/* The large table (awesome_datatable_large): large_table.js draws only the
+   cells in view inside .dt-large-grid, which stays in the scroll box while
+   .dt-large-spacer gives the box the size of the whole table. Every class
+   starts with dt-large; the colors, lines, and fonts are the --dt-*
+   variables of the htmx table. */
+
+/* Defaults of the variables used here: the light scheme of the htmx table's
+   :where(.dt-root) in datatable.css, and the sizes of the large table. */
+:where(.dt-root.dt-large) {
+  --dt-fg: #1f2328;
+  --dt-muted: #5f6b7a;
+  --dt-border: #d8dee4;
+  --dt-bg: #ffffff;
+  --dt-header-bg: #f8fafc;
+  --dt-row-hover-bg: #f8fafc;
+  --dt-danger: #c62828;
+  --dt-radius: 8px;
+  --dt-font: inherit;
+  --dt-font-size: 0.875rem;
+  --dt-col-width: 12rem;
+  --dt-max-height: 33.5rem;
+  --dt-mono-font: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Height of a row; the header is two rows high (name and type). */
+  --dt-large-row-height: 1.75rem;
+  /* Width of the row number column: 99999999 and its padding. */
+  --dt-large-index-width: 7rem;
+}
+
+.dt-large {
+  position: relative;
+  color: var(--dt-fg);
+  font-family: var(--dt-font);
+  font-size: var(--dt-font-size);
+}
+
+.dt-large-status {
+  margin-bottom: 0.5rem;
+  color: var(--dt-danger);
+}
+
+.dt-large-status:empty {
+  display: none;
+}
+
+/* Elements sized by the variables, which large_table.js measures in pixels. */
+.dt-large-probe {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.dt-large-probe-row {
+  height: var(--dt-large-row-height);
+}
+
+.dt-large-probe-column {
+  width: var(--dt-col-width);
+}
+
+.dt-large-probe-index {
+  width: var(--dt-large-index-width);
+}
+
+.dt-large-scroll {
+  position: relative;
+  max-height: var(--dt-max-height);
+  overflow: auto;
+  border: 1px solid var(--dt-border);
+  border-radius: var(--dt-radius);
+  background: var(--dt-bg);
+}
+
+.dt-large-spacer {
+  position: relative;
+}
+
+/* The size of the box's inside, held in view while the box scrolls. */
+.dt-large-grid {
+  position: sticky;
+  top: 0;
+  left: 0;
+  overflow: hidden;
+}
+
+.dt-large-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: var(--dt-large-row-height);
+}
+
+.dt-large-head {
+  z-index: 2;
+  background: var(--dt-header-bg);
+}
+
+.dt-large-cell,
+.dt-large-colhead,
+.dt-large-index,
+.dt-large-corner {
+  position: absolute;
+  top: 0;
+  box-sizing: border-box;
+  height: 100%;
+  padding: 0 0.75rem;
+  overflow: hidden;
+  border-right: 1px solid var(--dt-border);
+  border-bottom: 1px solid var(--dt-border);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: var(--dt-large-row-height);
+}
+
+.dt-large-cell,
+.dt-large-colhead {
+  width: var(--dt-col-width);
+}
+
+.dt-large-index,
+.dt-large-corner {
+  left: 0;
+  z-index: 1;
+  width: var(--dt-large-index-width);
+  color: var(--dt-muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  background: var(--dt-header-bg);
+}
+
+.dt-large-colhead,
+.dt-large-corner {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  background: var(--dt-header-bg);
+  line-height: 1.25;
+}
+
+.dt-large-corner {
+  align-items: flex-end;
+}
+
+.dt-large-name,
+.dt-large-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dt-large-name {
+  font-weight: 600;
+}
+
+.dt-large-corner .dt-large-name {
+  font-weight: normal;
+}
+
+.dt-large-type {
+  color: var(--dt-muted);
+  font-family: var(--dt-mono-font);
+  font-size: 0.8em;
+}
+
+.dt-large-row:hover .dt-large-cell {
+  background: var(--dt-row-hover-bg);
+}
+
+/* A missing value (null): an empty cell. */
+.dt-large-null {
+  color: var(--dt-muted);
+}
+
+/* A cell whose value has not arrived yet. */
+.dt-large-pending {
+  background: var(--dt-header-bg);
+}
+
+.dt-large[aria-busy="true"] .dt-large-pending {
+  cursor: progress;
+}
