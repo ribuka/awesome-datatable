@@ -17,6 +17,9 @@ paged on the server and shown with htmx.
   attributes, CSS `url(...)` and `@import`, and JS `import` and `fetch`).
 - The examples below use FastAPI; any framework that serves static files
   and renders Jinja2 templates works the same way.
+- The same distribution also holds `awesome_datatable_large`, a separate
+  component for tables of tens of millions of rows and tens of thousands of
+  columns, read in ranges as JSON (see [Large tables](#large-tables)).
 
 Update this document whenever the component gains a feature.
 
@@ -85,6 +88,14 @@ The paths are under `src/awesome_datatable/`.
 | `environment.py` | `configure_environment`: registers the templates, the filter, and the versioned URLs of the static files (`dt_static_file_url`, under `static_url`), and the query parameter names (`dt_parameters`) with a Jinja2 environment; `STATIC_DIR`. |
 | `templates/datatable/macros.html` | The `assets`, `container`, `fragment`, and `export_button` macros. |
 | `static/datatable.js`, `static/datatable.css` | Browser behavior and look. `datatable.js` listens on the document once per event type and runs the handlers registered for that type in their order: `on` for an element in a table, found by its selector from the event's target, and `onTarget` for the event's own element, such as the container of an htmx event. |
+
+The large table's paths are under `src/awesome_datatable_large/`.
+
+| Path | Contents | polars |
+| --- | --- | --- |
+| `__init__.py` | Re-exports the names of `messages.py` (`__all__`). | Not imported |
+| `messages.py` | The requests and responses and their JSON values: `ReadRequest`, `ReadResponse`, `ColumnInfo`, `TableInfo`, `CancelRequest`, `CancelledResponse`. | Not imported |
+| `reader.py` | `LargeTableReader`: reads a range of rows by a range of columns of a `LazyFrame` or of Parquet files, and cancels a running read. Not re-exported by `__init__.py`. | Imported |
 
 ## Use
 
@@ -694,3 +705,139 @@ container or an ancestor fixes the scheme.
 | `--dt-histogram-fg`, `--dt-histogram-out-opacity` | Color of the bars, and opacity of the faded ones. |
 
 Buttons and inputs otherwise take the page's own styles.
+
+## Large tables
+
+`awesome_datatable_large` shows a table of tens of millions of rows and tens
+of thousands of columns by scrolling, not by pages: the page asks the server
+for the cells of a range of rows by a range of columns as JSON. It does not
+use htmx and does not change the htmx table above. The design, its reasons,
+and its measurements are in `docs/spec.md`.
+
+The package is split in two:
+
+- `awesome_datatable_large` itself (`messages.py`) imports neither polars
+  nor `awesome_datatable`: the requests and responses and their JSON values.
+  A process that must not load polars (the UI process of an application
+  that reads in a child process) uses only this part
+  (`tests/test_large_imports.py` checks it in a new process).
+- `awesome_datatable_large.reader` reads with polars. It is not re-exported;
+  import it explicitly:
+
+  ```python
+  from awesome_datatable_large.reader import LargeTableReader
+  ```
+
+  The cell texts and the column types are those of the htmx table
+  (`format_value` and `dtype_label` of `awesome_datatable`).
+
+### Reader
+
+```python
+reader = LargeTableReader(
+    ["data/part-0.parquet", "data/part-1.parquet"],  # or a LazyFrame
+    cache_dir=app_cache_dir,  # an existing directory the application owns
+)
+lazy_reader = LargeTableReader(lazy_frame, cache_dir=app_cache_dir, cache_key="sales-2026-12")
+```
+
+- `source` is a `pl.LazyFrame` or a list of Parquet file paths, read as one
+  table in their order (`pl.scan_parquet`, made once). Row positions count
+  from 0 in the input's order (the files' order, then the rows of each
+  file). For a directory of hive partitions, pass
+  `pl.scan_parquet(<dir>, hive_partitioning=True)` and a `cache_key`.
+- `cache_dir` is required and must be an existing directory: the
+  application decides where the caches of sorts and filters go, and when to
+  delete them. The component never picks a default place (such as the
+  temporary directory). Nothing is written there yet.
+- `cache_key` names the data of a `LazyFrame` for those caches and is
+  required with one. A list of files has its key from the files themselves
+  (paths, sizes, and modification times), so `cache_key` must be left out.
+- The schema and the number of rows are read once, when the reader is made.
+- `ValueError`: an empty list of files, a `cache_dir` that is not an
+  existing directory, a `LazyFrame` without `cache_key` (or with an empty
+  one), or a list of files with a `cache_key`. `TypeError`: a source that is
+  neither (such as one path as a string).
+
+`read`, `cancel`, and `info` may be called at the same time from different
+threads, such as those of a web server.
+
+### Requests and responses
+
+Every message is a frozen dataclass whose JSON value is what the `json`
+module reads and writes (not text), so the application decides how it
+travels: HTTP, a pipe to a child process, and so on.
+
+| Call | Request | Response |
+| --- | --- | --- |
+| `reader.info()` | None | `TableInfo` |
+| `reader.read(ReadRequest.from_json(data))` | `{"seq": 12, "rows": [1000, 1100], "columns": [20, 70]}` | `ReadResponse` or `CancelledResponse` |
+| `reader.cancel(CancelRequest.from_json(data).seq)` | `{"seq": 12}` | `True` if a read of `seq` was running |
+
+- `TableInfo.to_json()`: `{"total_rows": 100000000, "total_columns": 60,
+  "columns": [{"name": "i00", "type": "i64"}, ...]}`, every column in the
+  input's order. The page reads it first for the table's size and headers.
+- `ReadRequest`: `seq` is a number the page increases with each request.
+  `rows` and `columns` are half-open ranges `[start, stop)`; columns are
+  counted by their position in the input. Each value must be a
+  non-negative integer (a `bool` is not one) with `start <= stop`.
+  `from_json` raises `ValueError`, naming the field, for a value that is
+  not an object, a missing, wrong, or unknown field.
+- `ReadResponse.to_json()`: `{"seq": 12, "total_rows": 100000000,
+  "total_columns": 60, "rows": [1000, 1100], "columns": [{"name": "f00",
+  "type": "f64"}], "cells": [["0.12", null]]}`.
+  - `rows` and the columns are the ranges read: the request's, cut at the
+    end of the table (an empty range reads nothing).
+  - `cells` is by column: `cells[j][i]` is row `rows[0] + i` of
+    `columns[j]`, as the htmx table writes it, and `null` for a missing
+    value.
+- `CancelledResponse.to_json()`: `{"seq": 12, "cancelled": true}`.
+
+The reader reads only the ranges asked for
+(`lazy.select(<columns>).slice(start, stop - start)`); it reads nothing
+ahead. The page reads ahead by asking for more than it shows. Errors while
+reading (a file that cannot be read, and so on) are raised by `read`.
+
+### Cancelling
+
+`cancel(seq)` stops the read of `seq` that is running: `read` then returns
+`CancelledResponse(seq)` at once, without waiting for polars to stop, and
+polars stops the query at its earliest convenience. A `seq` whose read has
+ended, or never started, is not cancelled (`False`); a read for which
+`cancel` returned `True` always returns `CancelledResponse`, even when its
+result arrived at the same time. Of two reads of the
+same `seq` at the same time, the later replaces the earlier, and `cancel`
+stops the later. The component only offers this entry: stopping work that
+does not stop (by killing a child process that reads) is the application's
+part.
+
+### Routes of an application
+
+The component has no routes; the application adds them with its own
+framework. A sketch, whatever the framework:
+
+```python
+import json
+
+from awesome_datatable_large import CancelRequest, ReadRequest
+
+
+def table_info() -> str:
+    return json.dumps(reader.info().to_json())
+
+
+def read_cells(body: bytes) -> tuple[int, str]:
+    try:
+        request = ReadRequest.from_json(json.loads(body))
+    except ValueError as error:  # also invalid JSON
+        return 400, json.dumps({"error": str(error)})
+    return 200, json.dumps(reader.read(request).to_json())
+
+
+def cancel_read(body: bytes) -> str:
+    seq = CancelRequest.from_json(json.loads(body)).seq
+    return json.dumps({"cancelled": reader.cancel(seq)})
+```
+
+Run `read_cells` on a worker thread (not on the event loop) so that a
+cancel request can arrive while a read runs.

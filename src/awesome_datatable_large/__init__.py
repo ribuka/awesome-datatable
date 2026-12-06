@@ -1,0 +1,25 @@
+"""A table of tens of millions of rows and columns, read in ranges as JSON.
+
+This package does not import polars: an application can use the API
+messages in a process that never loads polars. The reading side,
+``awesome_datatable_large.reader.LargeTableReader``, imports polars and is
+not re-exported here; import it explicitly. See ``README.md`` for its use.
+"""
+
+from .messages import (
+    CancelledResponse,
+    CancelRequest,
+    ColumnInfo,
+    ReadRequest,
+    ReadResponse,
+    TableInfo,
+)
+
+__all__ = [
+    "CancelRequest",
+    "CancelledResponse",
+    "ColumnInfo",
+    "ReadRequest",
+    "ReadResponse",
+    "TableInfo",
+]
