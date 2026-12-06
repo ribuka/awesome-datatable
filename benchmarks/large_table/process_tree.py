@@ -8,7 +8,7 @@ reads the memory of the child (the uv launcher) and of all its descendants
 (``psutil.Process.children(recursive=True)``).
 
 - Peak memory: for each process, the largest ``memory_info().peak_wset`` seen
-  (Windows; ``rss`` elsewhere), summed over the processes. The peaks of the
+  (where psutil reports it; ``rss`` elsewhere), summed over the processes. The peaks of the
   processes need not be at the same time, so the sum is an upper bound.
 - For reference, the largest sum of ``rss`` over the processes at one time.
 
@@ -38,7 +38,7 @@ def _peak_of(info: object) -> int:
     Returns
     -------
     int
-        ``peak_wset`` on Windows, otherwise ``rss``, in bytes.
+        ``peak_wset`` where psutil reports it, otherwise ``rss``, in bytes.
     """
     return int(getattr(info, "peak_wset", info.rss))
 
@@ -89,7 +89,7 @@ def measure(command: Sequence[str], interval: float = 0.1) -> dict[str, object]:
         "command": list(command),
         "returncode": child.returncode,
         "seconds": time.perf_counter() - start,
-        "metric": "peak_wset" if sys.platform == "win32" else "rss",
+        "metric": "peak_wset" if hasattr(psutil.Process().memory_info(), "peak_wset") else "rss",
         "peak_bytes": sum(peaks.values()),
         "max_rss_sum_bytes": max_rss_sum,
         "samples": samples,
