@@ -15,7 +15,8 @@
  *   POST readUrl   {"seq": 12, "rows": [1000, 3100], "columns": [20, 170]}
  *                  -> {"seq": 12, "total_rows": ..., "total_columns": ...,
  *                      "rows": [1000, 3100], "columns": [{"name", "type"}, ...],
- *                      "cells": [["0.12", null, ...], ...]}   (by column)
+ *                      "cells": [["0.12", null, ...], ...],   (by column)
+ *                      "row_numbers": [1000, 1001, ...]}
  *                  or {"seq": 12, "cancelled": true}
  *   POST statsUrl  {"seq": 13, "column": 20}
  *                  -> {"seq": 13, "column": {"name", "type"}, "rows": 100000000,
@@ -436,7 +437,19 @@ function topValuesElement(name, values, others) {
  * @returns {{sort: null, filters: {text: object, equals: object, ranges: object, nulls: object}}}
  */
 function emptyView() {
-  return { sort: null, filters: { text: {}, equals: {}, ranges: {}, nulls: {} } };
+  return { sort: null, filters: { text: byName(), equals: byName(), ranges: byName(), nulls: byName() } };
+}
+
+/**
+ * Return a dictionary by column name, without a prototype, so that a column
+ * named like a property of Object.prototype ("constructor", "__proto__")
+ * finds only its own entry.
+ *
+ * @param {object} [entries] Entries to copy.
+ * @returns {object} The dictionary.
+ */
+function byName(entries = {}) {
+  return Object.assign(Object.create(null), entries);
 }
 
 /**
@@ -991,8 +1004,9 @@ export function mountLargeTable(root, options) {
 
   /**
    * Report a read that failed, unless it was aborted or is not the latest.
-   * A 400 answer is a state the server rejects: it goes back to the state
-   * before the change.
+   * The first read of a change that fails (a 400 for a state the server
+   * rejects, or any other error) goes back to the state before the change;
+   * a later read answered 400 only tells.
    *
    * @param {{seq: number}} request The read.
    * @param {Error} error Why it failed.
@@ -1005,11 +1019,15 @@ export function mountLargeTable(root, options) {
     if (destroyed || error?.name === "AbortError" || request.seq !== lastReadSeq) {
       return;
     }
-    if (error?.status === 400 && isActive(request.state)) {
+    const rejected = error?.status === 400 && isActive(request.state);
+    if (change !== null) {
+      console.error(LOG_PREFIX, rejected ? "failed to apply the sort or filter" : "failed to load rows", error);
+      goBack();
+      showStatus("Failed to apply the sort or filter.", "view");
+      return;
+    }
+    if (rejected) {
       console.error(LOG_PREFIX, "failed to apply the sort or filter", error);
-      if (change !== null) {
-        goBack();
-      }
       showStatus("Failed to apply the sort or filter.", "view");
       return;
     }
@@ -1208,7 +1226,7 @@ export function mountLargeTable(root, options) {
     const { name, filter } = info.columns[column];
     const filters = {};
     for (const [kind, entries] of Object.entries(viewState.filters)) {
-      filters[kind] = { ...entries };
+      filters[kind] = byName(entries);
       delete filters[kind][name];
     }
     if (draft !== null) {

@@ -7,7 +7,14 @@ import time
 from collections.abc import Callable
 
 import pytest
-from large_demo_app import CANCEL_URL, READ_URL, TALL_KINDS, TALL_ROWS
+from large_demo_app import (
+    CANCEL_URL,
+    INFO_URL,
+    READ_URL,
+    STATS_URL,
+    TALL_KINDS,
+    TALL_ROWS,
+)
 from playwright.sync_api import Locator, Page, Request, Route, expect
 
 from awesome_datatable.formatting import format_value
@@ -255,3 +262,91 @@ def test_a_rejected_change_goes_back(
     expect(page.locator(".dt-large-status")).to_have_text("Failed to apply the sort or filter.")
     _show_first_rows(page)
     expect(_header(page, VALUE)).not_to_have_attribute("aria-sort", "ascending")
+
+
+def test_a_failed_change_goes_back_and_stays_failed(
+    page: Page, large_server_url: str, expected_console_errors: list[str]
+) -> None:
+    """A first read of a change answered 500 goes back and does not turn into Sorting… later."""
+    expected_console_errors.extend(["failed to load rows", "status of 500"])
+
+    def break_sorted(route: Route) -> None:
+        """Answer 500 to the reads of a sorted table; pass on the others."""
+        if "view" in json.loads(route.request.post_data or "{}"):
+            route.fulfill(status=500, body="broken")
+        else:
+            route.fallback()
+
+    _open(page, large_server_url)
+    _show_first_rows(page)
+    page.route(f"**{READ_URL}", break_sorted)
+
+    _open_menu(page, "value").get_by_role("button", name="Sort ascending").click()
+
+    status = page.locator(".dt-large-status")
+    expect(status).to_have_text("Failed to apply the sort or filter.")
+    _show_first_rows(page)
+    page.wait_for_timeout(600)
+    expect(status).to_have_text("Failed to apply the sort or filter.")
+    expect(status.get_by_role("button", name="Cancel")).to_have_count(0)
+    expect(_header(page, VALUE)).not_to_have_attribute("aria-sort", "ascending")
+
+
+@pytest.mark.parametrize("name", ["constructor", "__proto__"])
+def test_a_column_named_like_an_object_property_is_filtered(
+    page: Page, large_server_url: str, name: str
+) -> None:
+    """A column named like a property of Object.prototype opens its menu and sends its own filter."""
+    columns = [{"name": name, "type": "str", "filter": "choice"}]
+
+    def answer_info(route: Route) -> None:
+        """Answer a table of one choice column with the property's name."""
+        route.fulfill(json={"total_rows": 3, "total_columns": 1, "columns": columns})
+
+    def answer_read(route: Route) -> None:
+        """Answer the three rows, whatever the view."""
+        body = json.loads(route.request.post_data)
+        start, stop = (min(row, 3) for row in body["rows"])
+        route.fulfill(
+            json={
+                "seq": body["seq"],
+                "total_rows": 3,
+                "total_columns": 1,
+                "rows": [start, stop],
+                "columns": columns,
+                "cells": [[f"v{row}" for row in range(start, stop)]],
+                "row_numbers": list(range(start, stop)),
+            }
+        )
+
+    def answer_stats(route: Route) -> None:
+        """Answer the three values of the column."""
+        body = json.loads(route.request.post_data)
+        route.fulfill(
+            json={
+                "seq": body["seq"],
+                "column": columns[0],
+                "rows": 3,
+                "nulls": 0,
+                "histogram": None,
+                "values": [{"value": f"v{row}", "count": 1, "in_filter": True} for row in range(3)],
+                "others": 0,
+            }
+        )
+
+    page.route(f"**{INFO_URL}", answer_info)
+    page.route(f"**{READ_URL}", answer_read)
+    page.route(f"**{STATS_URL}", answer_stats)
+    reads = _bodies(page, READ_URL)
+    _open(page, large_server_url)
+    menu = _open_menu(page, name)
+
+    choice = menu.get_by_role("checkbox", name="v1")
+    expect(choice).not_to_be_checked()
+    expect(menu.get_by_role("searchbox", name=f"Search {name}")).to_have_value("")
+    choice.check()
+    menu.get_by_role("button", name="Apply").click()
+
+    _wait_for(page, lambda: any("view" in body for body in reads))
+    view = next(body["view"] for body in reads if "view" in body)
+    assert view == {"sort": None, "filters": {"equals": {name: ["v1"]}}}

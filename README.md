@@ -1037,8 +1037,10 @@ app.mount("/static/large", StaticFiles(directory=STATIC_DIR), name="large")
   open menu under the new filters. When the first answer takes over 300ms,
   the status line shows `Sorting…` (with a sort) or `Filtering…` and a
   `Cancel` button, which aborts the read, posts its cancel, and puts the
-  previous state back, read again where it was. A read answered 400 shows
-  `Failed to apply the sort or filter.` and puts the previous state back.
+  previous state back, read again where it was. When the first read of a
+  change fails (answered 400, another error status, or a network error), the
+  page shows `Failed to apply the sort or filter.` (until the next change)
+  and puts the previous state back.
 - The first time a column's menu opens under the filters in use, the page
   posts its `ColumnStatsRequest` (with the `view`) to `statsUrl` and shows
   `Loading…` until the summary arrives; it keeps the summary by column and

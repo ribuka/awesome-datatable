@@ -264,3 +264,43 @@ def test_a_request_waiting_for_another_can_be_cancelled(cache_dir: Path) -> None
     response = made()[0]
     assert isinstance(response, ReadResponse)
     assert response.row_numbers == list(range(9, -1, -1))
+
+
+def test_a_failed_rename_leaves_no_temporary_file(
+    files: list[Path], cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the written cache cannot be renamed, the error is raised and its file removed."""
+    reader = LargeTableReader(files, cache_dir=cache_dir)
+
+    def refuse(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+        raise PermissionError(f"cannot rename {source} to {target}")
+
+    monkeypatch.setattr(os, "replace", refuse)
+
+    with pytest.raises(PermissionError):
+        _read(reader, SORT)
+
+    assert _caches(cache_dir) == []
+    monkeypatch.undo()
+    assert _read(reader, SORT).row_numbers == [4, 0, 2, 5, 3, 1]
+
+
+def test_a_failed_making_leaves_no_temporary_file(cache_dir: Path) -> None:
+    """When polars fails while writing the cache, the error is raised and its file removed."""
+    broken = threading.Event()
+
+    def fail(column: pl.Series) -> pl.Series:
+        if broken.is_set():
+            raise ValueError("broken column")
+        return column
+
+    lazy = pl.LazyFrame({"a": [5, 1, 4]}).select(
+        pl.col("a").map_batches(fail, return_dtype=pl.Int64)
+    )
+    reader = LargeTableReader(lazy, cache_dir=cache_dir, cache_key="broken")
+    broken.set()
+
+    with pytest.raises(Exception, match="broken column"):
+        _read(reader, SORT)
+
+    assert _caches(cache_dir) == []

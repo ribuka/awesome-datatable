@@ -691,6 +691,12 @@ class LargeTableReader:
             while it made the file; its temporary file is then removed when
             polars stops).
 
+        Raises
+        ------
+        Exception
+            What polars raises while making the file, or the ``OSError`` of
+            the rename; the temporary file is removed first.
+
         Notes
         -----
         The row numbers are written to ``<hash>.<random>.tmp`` in
@@ -711,10 +717,17 @@ class LargeTableReader:
             query = self._row_numbers(view, state).sink_parquet(
                 temporary, compression="zstd", lazy=True
             )
-            done = self._wait(running, [query], leftover=temporary)
-            if done is None:
-                return None
-            os.replace(temporary, path)
+            try:
+                done = self._wait(running, [query], leftover=temporary)
+                if done is None:
+                    return None
+                os.replace(temporary, path)
+            except Exception:
+                # The query has ended (it raised, or it wrote the file that
+                # could not be renamed), so its file is removed here.
+                with contextlib.suppress(OSError):
+                    temporary.unlink(missing_ok=True)
+                raise
             return path
         finally:
             lock.release()
