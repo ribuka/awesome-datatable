@@ -398,6 +398,7 @@ JSON で受ける。部品が dataclass との変換を持つ。
 - [auto] 持つのは `large_table.css` が `var()` で使う変数だけ（明るい配色 23 個、暗い配色・`data-dt-theme` はそのうち `datatable.css` が暗い値を持つ 12 個）。理由：使わない変数を持つと、守る対象が増えるだけ。
 - [auto] 共有の変数は `:where(.dt-root)` に置き（2-3 の `:where(.dt-root.dt-large, .dt-root.dt-large-column-index)` から変えた）、大規模用だけの `--dt-large-row-height`・`--dt-large-index-width` は `:where(.dt-large, .dt-large-column-index)` に置く。
   - 理由：ページが `.dt-root` の変数を上書きすれば両方に効き、`:where()` で詳細度を 0 にしてどの上書きも勝つ（今の表と同じ）。列の索引（`dt-root dt-large-column-index`。`.dt-large` の中ではない）も `--dt-large-row-height` で項目を並べるので、Issue の `:where(.dt-large)` に列の索引のクラスを足した。
+- 変数の上書きは `.dt-root` そのものに置く（`.dt-root { --dt-header-bg: ... }` など）。既定値が `.dt-root` に置かれるので、祖先に置いた値は受け継がれない（PR #50 のレビューの指摘。README の大規模用の表の節もそう書いた）。`data-dt-theme` は祖先に置いてよい。
 - 両方の CSS がページにあると、`:where(.dt-root)` の同じ値が 2 度置かれる。どちらが後でも結果は同じ：どの塊も詳細度 0 で、後のファイルの明るい配色の塊が先のファイルの暗い配色を上書きしても、後のファイル自身の暗い配色の塊がその後にあり、暗い値を持つ変数の組が `datatable.css` と同じ（テストで守る）なので、暗い配色・`data-dt-theme` でも同じ値に戻る。
 
 **変数を通す規則**

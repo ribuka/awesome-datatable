@@ -10,9 +10,10 @@
    datatable.css with the same selectors and values, holding only the
    variables this file uses, so that the large table looks the same without
    datatable.css and either file may come last. A page overrides them on
-   .dt-root (or an ancestor) for both tables; the defaults follow the
-   system color scheme, and data-dt-theme ("light" or "dark") on the root
-   or an ancestor fixes one. tests/test_large_css.py checks that they match
+   .dt-root itself for both tables (the defaults are declared on .dt-root,
+   so a value set on an ancestor is not inherited); the defaults follow
+   the system color scheme, and data-dt-theme ("light" or "dark") on the
+   root or an ancestor fixes one. tests/test_large_css.py checks that they match
    datatable.css. Colors outside these blocks are only var(--dt-*). */
 :where(.dt-root) {
   --dt-fg: #1f2328;

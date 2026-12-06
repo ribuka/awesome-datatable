@@ -994,9 +994,11 @@ The large table looks like the htmx table through the same variables
   `datatable.css`, and the two files may come in either order.
   `tests/test_large_css.py` checks that the defaults match, and that colors
   are written only as `var(--dt-*)` outside the defaults.
-- A page sets the variables on `.dt-root` (or an ancestor), which changes
-  both tables alike; `data-dt-theme="light"` or `"dark"` on the table's
-  element or an ancestor fixes the scheme.
+- A page sets the variables on `.dt-root` itself (a rule such as
+  `.dt-root { --dt-header-bg: ... }`), which changes both tables alike. A
+  variable set on an ancestor does not reach them, since the defaults are
+  declared on `.dt-root`. `data-dt-theme="light"` or `"dark"` works on the
+  table's element or an ancestor and fixes the scheme.
 
 Two variables are its own, with defaults on `:where(.dt-large,
 .dt-large-column-index)`:
