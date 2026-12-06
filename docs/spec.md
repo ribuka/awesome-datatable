@@ -43,7 +43,8 @@
 
   - 2-3 で足したもの：`assets.py`（`STATIC_DIR = Path(__file__).parent / "static"`。polars を使わない）と `static/large_table.js`・`static/large_table.css`。`__init__.py` は `STATIC_DIR` も再 export する。
   - 2-4 で足したもの：`static/column_index.js`（列の索引。`large_table.js` を import しない）。CSS は `static/large_table.css` に足した。
-  - `__all__` は `STATIC_DIR`・`CancelRequest`・`CancelledResponse`・`ColumnInfo`・`ReadRequest`・`ReadResponse`・`TableInfo`（`STATIC_DIR` は 2-3 で足した）。`LargeTableReader` は `from awesome_datatable_large.reader import LargeTableReader` で明示して import する。
+  - 2-5 で足したもの：`messages.py` に `ColumnStatsRequest`・`ColumnStatsResponse`・`StatsHistogram`・`StatsBin`・`StatsValue`、`reader.py` に `LargeTableReader.column_stats` と `MAX_VALUES`（「列ごとの集計（2-5）」）。
+  - `__all__` は `STATIC_DIR`・`CancelRequest`・`CancelledResponse`・`ColumnInfo`・`ColumnStatsRequest`・`ColumnStatsResponse`・`ReadRequest`・`ReadResponse`・`StatsBin`・`StatsHistogram`・`StatsValue`・`TableInfo`（`STATIC_DIR` は 2-3、`ColumnStats*`・`Stats*` は 2-5 で足した）。`LargeTableReader` は `from awesome_datatable_large.reader import LargeTableReader` で明示して import する。
   - 検査は `tests/test_large_imports.py`：AST で、パッケージ全体が標準ライブラリ・polars・Jinja2・`awesome_datatable` だけを import し、`reader.py`（と `reader/` の下）以外は polars と `awesome_datatable` を import しないことを調べ、別のプロセスで `import awesome_datatable_large` の後に `polars` と `awesome_datatable` が `sys.modules` に無いことを確かめる。
   - wheel の `packages` に `src/awesome_datatable_large` を足した（2-2）。
 - 実装の順：
@@ -188,7 +189,7 @@ JSON で受ける。部品が dataclass との変換を持つ。
 - [auto] `export function mountLargeTable(root, options)` がハンドル `{ready, scrollToColumn, scrollToRow, cancel, destroy}` を返す。
   - 理由：今の表は document に 1 回だけ購読する IIFE だが、大規模用の表はアプリが表ごとに作って壊すので、明示して作る形のほうが寿命を扱いやすい。ハンドルは列の索引（2-4）とアプリが使う。
 - [auto] `options` は `infoUrl`（GET → `TableInfo`）・`readUrl`（POST `ReadRequest` → `ReadResponse` か `CancelledResponse`）・`cancelUrl`（POST `CancelRequest`。応答の中身は読まない）の 3 つの URL で、すべて必須（無いと `TypeError`）。`POST` は `Content-Type: application/json`。
-  - 理由：HTTP の経路はアプリが決める。部品は URL だけを知る。2-5・2-6 で URL を足す。
+  - 理由：HTTP の経路はアプリが決める。部品は URL だけを知る。2-5・2-6 で URL を足す（2-5 で `statsUrl` を足した。「列ごとの集計（2-5）」）。
 - `ready` は `TableInfo` の JSON で解決し、`infoUrl` が失敗すると拒否する。失敗は `.dt-large-status` に `Failed to load the table.` を出し、`console.error` を出す（`ready` を受けないアプリでも未処理の拒否にしない）。
 - `scrollToRow(row)` はその行を一番上に、`scrollToColumn(position)` はその列を行番号の列のすぐ右に出す（ほかの軸は変えない。2-4 で見出しを強調する `highlight` を足した。「列の索引（2-4）」）。`cancel()` は実行中の読み出しを止めて取り消しを送る。`destroy()` は取り消してから、イベントと `ResizeObserver` を外し、`root` を空にし、部品が付けたクラスと `aria-busy` を外す。
 - [auto] `root` のクラスは `dt-root dt-large`。ページが今の表と同じ `.dt-root` の変数を上書きすれば両方が変わる。今の表の JS は `[data-datatable]` だけを見るので動かない。
@@ -231,7 +232,7 @@ JSON で受ける。部品が dataclass との変換を持つ。
 
 **検査**
 
-- [auto] JS の動きは E2E（`tests/e2e/test_large_table.py`）で確かめる。デモは `tests/e2e/large_demo_app.py`（Starlette。`STATIC_DIR` を `/static/large` で配り、`/large/info`・`/large/read`（読み出しは別のスレッド）・`/large/cancel` を `LargeTableReader` につなぐ）。データは `tests/e2e/conftest.py` の `large_table` の印で選ぶ：縦長 1,000,000 行 × 6 列と横長 200 行 × 2,000 列は `tmp_path` の Parquet、0 行 × 3 列と 3 行 × 0 列は `LazyFrame`（`cache_key` つき）。どれも `cache_dir` は `tmp_path` の下。
+- [auto] JS の動きは E2E（`tests/e2e/test_large_table.py`）で確かめる。デモは `tests/e2e/large_demo_app.py`（Starlette。`STATIC_DIR` を `/static/large` で配り、`/large/info`・`/large/read`（読み出しは別のスレッド）・`/large/stats`（2-5。集計も別のスレッド）・`/large/cancel` を `LargeTableReader` につなぐ）。データは `tests/e2e/conftest.py` の `large_table` の印で選ぶ：縦長 1,000,000 行 × 7 列（2-5 で Categorical の列 `kind` を足した。「列ごとの集計（2-5）」）と横長 200 行 × 2,000 列は `tmp_path` の Parquet、0 行 × 3 列と 3 行 × 0 列は `LazyFrame`（`cache_key` つき）。どれも `cache_dir` は `tmp_path` の下。
   - 1,000,000 行 × 28px が 8,000,000px を越えるので、比で写すスクロールを CI で確かめられる。
 - [auto] `tests/test_no_external_resources.py` は `awesome_datatable` と `awesome_datatable_large` の両方のファイルを調べる（「どの種類のファイルも見つかる」は 2 つを合わせた集合で見る。テストの ID は `src/` からのパス）。
 - 手で動かすとき：`uv run --directory tests/e2e -m large_demo_app <Parquet のファイル>... --cache-dir <ディレクトリ>`（パスは `tests/e2e` から読む）で uvicorn が `http://127.0.0.1:8000/` で配る。
@@ -288,7 +289,95 @@ JSON で受ける。部品が dataclass との変換を持つ。
 - [auto] `tests/e2e/test_large_column_index.py`。時間は Playwright の `page.clock` で止めて進める。理由：クリックとスクロールと強調の時間はブラウザの中でしか確かめられない。CI の E2E のジョブで動く。
   - 横長の表（200 行 × 2,000 列）で、移動（行番号の列の右端と 1px 以内、`scrollTop` が変わらない、1499ms では強調が残り 1500ms で消える）、移動できないとき（`scrollLeft` も `/large/read` の要求も変わらない、カーソルと `title`）、右クリック、後のクリックが勝つこと、検索（`C15 0` で 19 列、Python の `search_terms` と同じ結果）を確かめる。
   - 1 行 × 100,000 列の `LazyFrame`（`tests/e2e/conftest.py` の `large_table("very_wide")`）で、項目が 200 個以下で、一覧の一番下に最後の列が出ることを確かめる。
-- デモ（`tests/e2e/large_demo_app.py`）のページは、表の左に列の索引を置き（`jumpable` の既定のまま）、ハンドルを `window.columnIndex` に置く（デモだけ）。索引の分だけ表が狭くなるので、全列を 1 画面で見る `test_first_read_is_the_view_widened` は画面の幅を 1600px にした。
+- デモ（`tests/e2e/large_demo_app.py`）のページは、表の左に列の索引を置き（`jumpable` の既定のまま）、ハンドルを `window.columnIndex` に置く（デモだけ）。索引の分だけ表が狭くなるので、全列を 1 画面で見る `test_first_read_is_the_view_widened` は画面の幅を 1600px にした（2-5 で縦長の表が 7 列になり、1800px にした）。
+
+## 列ごとの集計（2-5）
+
+列の見出しのメニューを開いたときに、その列だけの集計（行数・欠損値の数と、ヒストグラムか値ごとの件数）を求めて出す。1 億行 × 10 万列では、今の表の `summarize_table` のように全列を最初に求めることはできない。
+
+**前提**
+
+- 集計を求める時期は、メニューを開いたときに、その列だけ。理由：1 億行 × 10 万列では全列を最初に求められない（計画 2-5 の範囲）。
+- 集計は `reader` で求め、今の表の関数を写さず使う。（ユーザー判断。「今の表と共有する部分」）
+
+**集計の中身**
+
+| 型 | 中身 |
+| --- | --- |
+| 64 ビット以下の整数、浮動小数、`Date`、`Datetime`（`histograms.bin_kind` が `None` でない） | ヒストグラム。今の表と同じ切り方（`integer_bins`・`float_bins`、最大 20 本、NaN と無限大は数えない）と同じ文字の書き方 |
+| `Categorical`・`Enum`・`Boolean`（`histograms.has_top_values`） | 値ごとの件数。多い順（同数は値の順）で最大 `MAX_VALUES = 1000` 個と、それより後の件数の合計 `others` |
+| ほか（文字列、`Int128` など） | 件数だけ |
+
+- どの列も、全行数 `rows`（`TableInfo.total_rows`。読み直さない）と欠損値の数 `nulls`。
+- [auto] 集計の対象の行は、フィルタに関係なく全行。フィルタの印（`in_filter`）は 2-6 で付け、2-5 ではどの本も値も `in_filter: true`。
+  - 理由：今の表の `count_histograms` と `mark_histograms` の分け方と同じ。結果をフィルタごとに求め直さずに済む。
+- [auto] 値ごとの件数は、多い順に最大 1,000 個と残りの合計。
+  - 理由：2-6 の値を選ぶフィルタがこの一覧を使う。今の表の `TopValues` は 5 個だけで足りない。1,000 個を越える値の列では値を選ぶフィルタに出ない値が残るが、受け入れ、検索のフィルタで絞れる（2-6）。
+  - メニューの棒は今の表と同じく多い順の 5 個（`TOP_VALUES`）だけ描き、6 個目以降と `others` の件数の合計を `<n> others` で出す。
+  - 真偽値の値は `value_counts` の文字列（`true`・`false`）。値が全部欠損値の列は `values` が空の一覧（`null` ではない。`values` を持つ型であることは変わらないため）。
+- [auto] 文字列の列は件数（行数・欠損値の数）だけ。理由：今の表でも文字列の列にはヒストグラムも多い値も無い。1 億行の文字列の値ごとの件数は重い。
+- `histogram` は、値が全部欠損値（または NaN・無限大だけ）のときも `null`。
+
+**今の表との共有（`src/awesome_datatable/histograms.py`）**
+
+- [auto] `count_histograms(frame, config, schema)` の本体を `count_column_histograms(frame, names, schema) -> dict[str, ColumnHistogram]` に移し、`count_histograms` は `count_column_histograms(frame, [column.name for column in config.columns], schema)` を返すだけにした。シグネチャ・結果・`collect` の数（2 回）は変えない。
+  - 理由：ヒストグラムの切り方と文字の書き方を一か所に保つ。今の表のシグネチャとテストは変わらない。`TableConfig` を作って `count_histograms` を呼ぶ形は、要らない `key`・`url` を作り物で埋めることになる。
+  - `__all__` には足さない。今の表のテスト（`tests/test_histograms.py`・`tests/test_table_summary.py`）は変えず、`tests/test_column_histograms.py` が、名前の並びどおりの列だけを求めること、`count_histograms` と同じ結果になること、`collect` が 2 回であることを確かめる。
+  - #30（今の表で、列メニューを開いたときに読み込む）はまだマージされていないので、この形で切り出した。#30 は `count_column_histograms` を使って作ってよい。
+- `reader` は、ヒストグラムを `count_column_histograms(lazy.select(name), [name], {name: dtype})` で、値ごとの件数を `counts.value_counts` と `counts.counts_by_value` で求める（多い順の並べ方は `count_histograms` の `TopValues` と同じ `(-count, value)`）。欠損値の数と値ごとの件数は 1 回の `collect` で求める。
+
+**要求と応答（`messages.py`）**
+
+- 要求 `ColumnStatsRequest`：`{"seq": 31, "column": 20}`。`seq` は読み出しの要求と同じ数の並び（画面が要求ごとに増やす）、`column` は入力の列の順の位置（0 以上）。検査は `ReadRequest` と同じ規則（知らないキー・`bool`・負の数は `ValueError`）。`column` が全列数以上なら `column_stats` が `ValueError`。
+- 応答 `ColumnStatsResponse`：
+
+  ```json
+  {"seq": 31, "column": {"name": "f00", "type": "f64"}, "rows": 100000000, "nulls": 0,
+   "histogram": {"kind": "float", "minimum": "0", "maximum": "1",
+                 "bins": [{"lower": "0", "upper": "0.05", "count": 4999213, "in_filter": true}]},
+   "values": null, "others": 0}
+  ```
+
+  - `histogram`（`StatsHistogram`。本は `StatsBin`）はヒストグラムの列だけ。`kind` は今の表の `Histogram.kind`（整数・日付・日時は `"integer"`、浮動小数は `"float"`）。
+  - `values`（`StatsValue` の一覧）は値ごとの件数の列だけ、`others` はほかの列では 0。
+  - 取り消されたときは `CancelledResponse`（`{"seq": 31, "cancelled": true}`）。
+- [auto] 本と値の小さな dataclass（`StatsBin`・`StatsHistogram`・`StatsValue`）は `messages.py` に置き、`__all__` に足した。理由：polars を import しない側で応答の形を持つため（今の表の `HistogramBin` などは `awesome_datatable` にあり、polars を読み込む）。
+
+**読み出し（`reader.py`）**
+
+- `LargeTableReader.column_stats(request) -> ColumnStatsResponse | CancelledResponse`。
+- [auto] 結果は `reader` の中に列の位置ごとに持ち、同じ列の 2 回目からは求め直さない（`reader` の寿命の間）。
+  - 理由：結果はフィルタに関係しないので、求め直す理由が無い。10 万列すべてを開いても、1 列は数 KB（値ごとの件数が 1,000 個の列で数十 KB）。
+  - 同じ列を 2 つの要求が同時に求めるときは、1 回だけ求め、もう一方はそれを待つ（列ごとの「求めている途中」を `threading.Lock` で守った表に置く）。
+  - 求めるのに失敗した（polars が例外を上げた）列は、待っていた要求すべてにその例外を上げ、表から外す。次の要求で求め直す。理由：読めないファイルが直ったときに、`reader` を作り直さずに済む。
+- [auto] 求めるのは別のスレッド（`threading.Thread`、daemon）で行い、`column_stats` はそれを 5ms（`POLL_INTERVAL`。読み出しと同じ）ごとに待つ。`cancel(seq)` でその `seq` が取り消されたら、待つのをやめてすぐ `CancelledResponse` を返す。求めている途中の計算はそのまま最後まで動き、結果は持っておく。
+  - 理由：`count_column_histograms` の中の `collect` は止められない。止めずに結果を持てば、開き直したときにすぐ出せる。最悪の場合、閉じたメニューの集計が数秒 CPU を使う（下の計測では 1 億行の 1 列で 2〜4 秒）。
+- `cancel(seq)` は読み出しと集計のどちらの `seq` にも効く（同じ表で `seq` を引く）。集計の取り消しは待つのをやめるだけで、`InProcessQuery.cancel()` は呼ばない。`cancel` が `True` を返した集計は必ず `CancelledResponse` を返す（読み出しと同じロックで決める）。
+
+**画面（`static/large_table.js`・`large_table.css`）**
+
+- [auto] `mountLargeTable` の選択肢に `statsUrl`（必須。POST `ColumnStatsRequest` → `ColumnStatsResponse` か `CancelledResponse`）を足した。無いと `TypeError`。
+  - 理由：メニューは表の基本の部品で、無い形を作ると分かれ道が増える。0.x なので 2-3 の選択肢に足してよい。
+- 見出しのセルの 1 行目（`.dt-large-colhead-name`）に、列名とその右のメニューのボタン `.dt-large-menu-button`（インラインの SVG の下向きの印、`aria-haspopup="dialog"`、`aria-label="<列名> menu"`、`aria-controls`、`aria-expanded`）を置く。見出しの文字（`<列名> <型>`）は変わらない。
+- [auto] メニューは Popover API（`popover="auto"`）の 1 つの要素 `.dt-large-menu`（`role="dialog"`、`aria-label="<列名> menu"`）を表ごとに持ち、開いた列で中身を描き直す。開いているメニューは 1 つだけ。
+  - 理由：今の表のメニューと同じ仕組みにそろえる。見出しのセルはスクロールで使い回すので、列ごとにメニューの要素を持たず、開いている列の位置を状態で持つ。
+  - 置き方は今の表の `placeMenu` と同じ（ボタンの下、入らなければ上、窓の中）。表のスクロールで見出しを描き直すたびに、その列のボタンの下に置き直す。列が見えなくなった間は、その場に留める。ページのスクロールと大きさの変化でも置き直す。
+  - 開き方：ボタンのクリック。別の列のボタンでその列に移り、開いている列のボタン・外のクリック・Esc で閉じる。外のクリックは押した時点でメニューを閉じるので、ボタンを押した（`pointerdown`）時点で開いていたかを覚え、`click` で閉じる（開き直さない）。
+- メニューの中身：列名と型、`<rows> rows`、`<nulls> null`、ヒストグラム（今の表と同じ SVG の棒と、下に最小と最大の文字。本ごとの `<title>` に値の範囲と行数）か、多い値の棒（最大 5 個と、それより後があれば `<n> others`）。文字列の列は件数だけ。
+- 開いたときに、その列の結果を画面が持っていなければ `statsUrl` に要求し、届くまで `Loading…` を出す。届いた結果は画面にも列の位置ごとに持ち（表の寿命の間）、次に開いたときは要求しない。
+- [auto] `seq` は読み出しと集計で 1 つの並び（`lastSeq`）から取り、最新の読み出しの `seq` と最新の集計の `seq` を別々に覚える。
+  - 理由：サーバーの `cancel(seq)` は読み出しと集計を同じ表で引くので、`seq` が重ならないようにする。読み出しの応答は最新の読み出しの `seq`、集計の応答は最新の集計の `seq` と比べ、片方の要求が他方の応答を捨てさせないようにする。
+- 届く前にメニューを閉じたら（`beforetoggle` の `closed`。別の列へ移るとき・`destroy()` も含む）、`fetch` を止め、`cancelUrl` に `{"seq": <その seq>}` を送る。`seq` が最新の集計の要求でない応答と、`cancelled` の応答は捨てる（メニューは `Loading…` のまま）。失敗（2xx でない・ネットワークの失敗・JSON でない・集計の形でない）は `console.error` を出し、メニューに `Failed to load the column summary.`（`role="alert"`）を出す。失敗した結果は持たず、開き直すと要求し直す。
+- [auto] `cancel()` は今までどおり読み出しだけを止める。`destroy()` はメニューを閉じて、届く前の集計も取り消す。
+- 棒の色・大きさは今の表の変数（`--dt-histogram-width`・`--dt-histogram-height`・`--dt-histogram-fg`・`--dt-histogram-out-opacity`）、メニューの背景・影・幅は `--dt-menu-bg`・`--dt-menu-shadow`・`--dt-menu-max-width`、ホバーした本の色は `--dt-accent` を使う。どれも明るい配色の既定値を `datatable.css` と同じ値で `large_table.css` の `:where(...)` に足した（暗い配色と一致の検査は 2-7）。
+- クラスはすべて `dt-large` で始める（`dt-large-histogram`・`dt-large-top-values` など。今の表の `dt-histogram` などは `datatable.css` にあり、大規模用の部品は `datatable.css` を読まない）。
+
+**検査**
+
+- Python：`tests/test_large_messages.py`（要求と応答の変換）、`tests/test_large_reader.py`（`tmp_path` の小さな Parquet と `LazyFrame` の両方で、整数・浮動小数（NaN・無限大つき）・日時・日付・Categorical・Enum・Boolean・文字列・`Int128`・全部が欠損値の列。今の表の `count_histograms` と同じ本と文字、`values` の並びと `others`、1,500 種類の Categorical、2 回目は求め直さないこと（`count_column_histograms` を `monkeypatch` で数える）、同時の要求が 1 回だけ求めること、取り消しが 1 秒以内に `CancelledResponse` を返し、結果は持たれること、失敗した列を求め直すこと）、`tests/test_column_histograms.py`。
+- 画面：`tests/e2e/test_large_column_menu.py`。縦長のデータ（1,000,000 行）に Categorical の列 `kind`（`kind-<行 % 8>`）を足し（真偽値の列 `flag` は 2-3 からある）、float の列のメニューで `/large/stats` の要求が 1 つ（本文の `column` がその列の位置）、棒が 20 本以下、`1000000 rows`、閉じて開き直しても要求が増えないこと、Categorical の列で棒が 5 個と `375000 others`、route で止めた応答と取り消し、古い応答が別の列のメニューに出ないこと、500 で `Failed to load the column summary.`（コンソールのエラーは `expected_console_errors` に入れる）を確かめる。
+  - [auto] 縦長のデータに列を足したので、2-3 の `test_first_read_is_the_view_widened` を 7 列（`columns` が `[0, 7]`、`aria-colcount` が 8、画面の幅 1800px）に直した。データの別の選択肢を足す形にしなかった理由：#42（2-6）も縦長のデータに Categorical の列を使うので、1 つのデータにまとめるほうがデータの種類が増えない。2-3 の「端で切り詰める」ことは 7 列でも同じく確かめられる。
+
 
 ## 並べ替えとフィルタのキャッシュ
 
@@ -340,7 +429,7 @@ JSON で受ける。部品が dataclass との変換を持つ。
 - 大規模用の部品は、これらを写さず `awesome_datatable` のものを使う。
   - 理由：意味を一か所に保つため。
   - 今の表の公開 API とテストを変えずに共有できる形に切り出すのは 2-1 でする。
-- 大規模用の部品（`reader.py`）が `awesome_datatable` から使う関数（2-1 で決定）：
+- 大規模用の部品（`reader.py`）が `awesome_datatable` から使う関数（2-1 で決定。2-5 で列の集計の関数を足した。「列ごとの集計（2-5）」）：
   - `query.filter_condition(state, searched, schema)`：フィルタと検索の条件式の芯。
     - `filter_expression(state, config, schema)` の本体を移したもの。違いは、全体の検索で探す列を `search_columns(config, schema)` で求めず、引数 `searched`（列名の並び）で受けることだけ。`filter_expression` は `filter_condition(state, search_columns(config, schema), schema)` を返すだけにした。
     - 理由：大規模用の部品には `TableConfig` が無い（列の設定はスキーマから自動）ので、`TableConfig` なしで今の表と同じ意味を使うため。
@@ -349,7 +438,8 @@ JSON で受ける。部品が dataclass との変換を持つ。
     - 空（前後の空白を除いて）なら `None`、`"datetime"` は `datetime.fromisoformat`、`"number"` は整数で書かれていれば `int`（整数の列と精度を落とさず比べる）、そうでなければ `float`。読めなければ `ValueError` をそのまま上げる。
     - 今の表の `_parse_bound(raw, column, key)` はこれを呼び、`ValueError` を今と同じ `invalid bound for {key!r}: {raw!r}` に包み直す。
     - 理由：大規模用の部品は境界を JSON の文字列で受ける（JS の数値は 2⁵³ を超える整数の精度を失う）ので、同じ読み方を `ColumnConfig` なしで使うため。
-  - 変えずにそのまま使うもの（すでに `TableConfig` に依存しない）：`bounds.bound_condition`（整数の範囲での比較）、`dtypes.py` の型の表（`INTEGER_BITS`・`integer_range`・`UNSIGNED_TYPES`・`SHORT_TYPE_NAMES`・`physical_type`）、`formatting.format_value`・`formatting.dtype_label`（読み出しの応答の値と型の名前）、`query.search_terms`。
+  - `histograms.count_column_histograms(frame, names, schema)`（2-5）：`count_histograms` の本体を移したもの。列名の並びを受ける。
+  - 変えずにそのまま使うもの（すでに `TableConfig` に依存しない）：`histograms.bin_kind`・`histograms.has_top_values`・`counts.value_counts`・`counts.counts_by_value`（2-5）、`bounds.bound_condition`（整数の範囲での比較）、`dtypes.py` の型の表（`INTEGER_BITS`・`integer_range`・`UNSIGNED_TYPES`・`SHORT_TYPE_NAMES`・`physical_type`）、`formatting.format_value`・`formatting.dtype_label`（読み出しの応答の値と型の名前）、`query.search_terms`。
 - 2-1 の切り出し方の決定（[auto]）：
   - `filter_condition` は別のモジュールでなく `query.py` の中に置く。理由：既存のテストが `awesome_datatable.query` から `filter_expression`・`search_columns`・`search_terms` を import しているので、別のモジュールへ移すとテストを変えるか、AGENTS.md が禁じる再 export が要る。
   - フィルタの状態に新しい dataclass を作らず、公開の `TableState` のフィルタのフィールドを使う。理由：意味が同じフィールドを二重に定義しないため。大規模用の部品は JSON から `TableState` を作り、並べ替えやページのフィールドは既定値のまま持つ。
@@ -554,6 +644,31 @@ R3 の大きさ（2,100 行 × 150 列）の `LargeTableReader.read` と `json.d
 - 3 回の中央値の中央値は、`read` 125.1ms・`json.dumps` 14.4ms・合計 139.5ms。最小〜最大は 3 回を通して、`read` 108.2〜155.7ms・`json.dumps` 13.9〜27.0ms・合計 122.5〜170.9ms。
 - `read` のほとんどは、315,000 個の値を `format_value` で 1 つずつ文字列にする Python の処理（データはメモリの上にあるので `collect()` は小さい）。ディスクから読む縦長の表では、これに 1-1 の R3 の `collect()` の時間（p95 95.9ms）が加わり、合計は 300ms に近づく。
 - 中央値は 200ms を下回るので、変換を速くする Issue は今は作らない。
+
+### 列の集計の時間（2-5）
+
+1 億行の 1 列の `LargeTableReader.column_stats` の時間。記録だけで、基準は設けない（[auto]。ゲート①に集計の基準は無い。メニューを開いたときだけで、`Loading…` を出す）。
+
+**計測の条件**
+
+- データ：`uv run -m benchmarks.large_table.generate --data tall` の `tmp/large_table/tall.parquet`（1 億行 × 60 列、30,123,199,925 バイト。同じ版の polars で作った同じファイルを使い、作り直していない）。
+- 列：`f00`（浮動小数）・`i00`（整数）・`t00`（日時）・`s00`（文字列）・`b00`（真偽値）。名前は `benchmarks/large_table/generate.py` の `tall_column_names()` で確かめた。
+- 各列で、新しい `LargeTableReader([<パス>], cache_dir=<tmp の空のディレクトリ>)` を作り、`column_stats` の 1 回目（保持した結果を使わない）を 3 回測った。`reader` を作る時間（スキーマと行数の読み込み）は含まない。
+- 環境：1-1 と同じ開発者のマシン（RAM 31GiB、6 コア 12 スレッド、64 ビットのデスクトップ向けの OS、版 10.0.26200）、Python 3.13.13、polars 2.0.0。計測中は他の重い処理を動かしていない。OS のファイルのキャッシュは消していない（同じ列の 2 回目と 3 回目は、1 回目に読んだ列のページがキャッシュに残りうる）。
+- スクリプトは `tmp/` に置き、計測の後に消した。
+
+**結果**（3 回の中央値と最小〜最大。秒）
+
+| 列 | 型 | 中身 | 中央値 | 最小〜最大 |
+| --- | --- | --- | --- | --- |
+| `f00` | f64 | ヒストグラム 20 本 | 3.90 | 3.53〜3.93 |
+| `i00` | i64 | ヒストグラム 20 本 | 2.15 | 2.12〜2.21 |
+| `t00` | datetime[μs] | ヒストグラム 20 本 | 2.11 | 2.05〜2.39 |
+| `s00` | str | 件数だけ | 0.026 | 0.024〜0.074 |
+| `b00` | bool | 値 2 個 | 3.42 | 3.34〜3.59 |
+
+- ヒストグラムの列は列を 3 回読む（欠損値の数、最小と最大、本の件数）。`s00` は欠損値の数だけで、Parquet の統計で答えが出るので速い。`b00` は値を文字列にしてから数える（`value_counts`。今の表と同じ）ので、ヒストグラムの列と同じくらいかかる。
+- どの列も 4 秒以内。メニューを開いてから出るまでの間は `Loading…` を出し、2 回目からは保持した結果を出す。
 
 ### ゲート①の判定
 

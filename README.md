@@ -78,7 +78,7 @@ The paths are under `src/awesome_datatable/`.
 | `export.py` | `parse_export`: form fields → `ExportRequest`; `export_file`: the filtered or selected rows as an `ExportFile` (CSV or Parquet, its name and download headers); `export_rows`, `file_content`, `export_filename`, `parse_selection`. |
 | `bounds.py` | `bound_condition`: a column compared with a lower or upper bound, exactly for integers. |
 | `dtypes.py` | The tables of the polars types, in one place: `INTEGER_BITS` and `integer_range` (the width and range of each integer type, for `bounds.py`), `UNSIGNED_TYPES` (the unsigned type of each signed one, for the absolute sort in `query.py`), `SHORT_TYPE_NAMES` (the type names under the column names, for `formatting.py`), and `physical_type` (the integer type of a date or datetime, for `histograms.py`). |
-| `histograms.py` | `count_histograms`: the distribution of each column under its name (`Histogram` of bins, or `TopValues`) over every row; `mark_histograms`: the bins and values a state's filters keep (`in_filter`); `integer_bins` and `float_bins`. |
+| `histograms.py` | `count_histograms`: the distribution of each column under its name (`Histogram` of bins, or `TopValues`) over every row; `count_column_histograms`: the same for the columns named by a list (the body of `count_histograms`, which the large table's reader calls for one column); `mark_histograms`: the bins and values a state's filters keep (`in_filter`); `integer_bins` and `float_bins`. |
 | `chips.py` | `FilterChip` and `filter_chips`: the column filters in use as chips above the table. |
 | `counts.py` | `ColumnCounts` and `count_values`: rows of each choice value and null values per filtered column, for the column menus; `value_counts` and `counts_by_value`: the rows of each value of a column as text, which `count_histograms` also uses for its top values. |
 | `pagination.py` | `Page` and `paginate`: the page among the rows. |
@@ -95,10 +95,10 @@ The large table's paths are under `src/awesome_datatable_large/`.
 | --- | --- | --- |
 | `__init__.py` | Re-exports `STATIC_DIR` and the names of `messages.py` (`__all__`). | Not imported |
 | `assets.py` | `STATIC_DIR`: the directory of `large_table.js`, `column_index.js`, and `large_table.css`. | Not imported |
-| `static/large_table.js`, `static/large_table.css` | The page of the table: `mountLargeTable` (an ES module) draws the cells in view with virtual scrolling both ways, reads the range in view widened, drops stale responses, and cancels reads no longer needed; the look of the table and of the column index (every class starts with `dt-large`). | Not imported |
+| `static/large_table.js`, `static/large_table.css` | The page of the table: `mountLargeTable` (an ES module) draws the cells in view with virtual scrolling both ways, reads the range in view widened, drops stale responses, and cancels reads no longer needed; opens a column's menu with its summary, asked for once per column; the look of the table, its column menus, and the column index (every class starts with `dt-large`). | Not imported |
 | `static/column_index.js` | The column index: `mountColumnIndex` (an ES module that does not import `large_table.js`) lists every column with a search, drawing only the items in view, and scrolls the table to a column on a click through the table's handle. | Not imported |
-| `messages.py` | The requests and responses and their JSON values: `ReadRequest`, `ReadResponse`, `ColumnInfo`, `TableInfo`, `CancelRequest`, `CancelledResponse`. | Not imported |
-| `reader.py` | `LargeTableReader`: reads a range of rows by a range of columns of a `LazyFrame` or of Parquet files, and cancels a running read. Not re-exported by `__init__.py`. | Imported |
+| `messages.py` | The requests and responses and their JSON values: `ReadRequest`, `ReadResponse`, `ColumnInfo`, `TableInfo`, `ColumnStatsRequest`, `ColumnStatsResponse` (with `StatsHistogram`, `StatsBin`, `StatsValue`), `CancelRequest`, `CancelledResponse`. | Not imported |
+| `reader.py` | `LargeTableReader`: reads a range of rows by a range of columns of a `LazyFrame` or of Parquet files, counts a column's summary once and keeps it, and cancels a running read or summary. Not re-exported by `__init__.py`. | Imported |
 
 ## Use
 
@@ -763,8 +763,8 @@ lazy_reader = LargeTableReader(lazy_frame, cache_dir=app_cache_dir, cache_key="s
   one), or a list of files with a `cache_key`. `TypeError`: a source that is
   neither (such as one path as a string).
 
-`read`, `cancel`, and `info` may be called at the same time from different
-threads, such as those of a web server.
+`read`, `column_stats`, `cancel`, and `info` may be called at the same time
+from different threads, such as those of a web server.
 
 ### Requests and responses
 
@@ -776,7 +776,8 @@ travels: HTTP, a pipe to a child process, and so on.
 | --- | --- | --- |
 | `reader.info()` | None | `TableInfo` |
 | `reader.read(ReadRequest.from_json(data))` | `{"seq": 12, "rows": [1000, 1100], "columns": [20, 70]}` | `ReadResponse` or `CancelledResponse` |
-| `reader.cancel(CancelRequest.from_json(data).seq)` | `{"seq": 12}` | `True` if a read of `seq` was running |
+| `reader.column_stats(ColumnStatsRequest.from_json(data))` | `{"seq": 31, "column": 20}` | `ColumnStatsResponse` or `CancelledResponse` |
+| `reader.cancel(CancelRequest.from_json(data).seq)` | `{"seq": 12}` | `True` if a read or a summary of `seq` was running |
 
 - `TableInfo.to_json()`: `{"total_rows": 100000000, "total_columns": 60,
   "columns": [{"name": "i00", "type": "i64"}, ...]}`, every column in the
@@ -796,11 +797,49 @@ travels: HTTP, a pipe to a child process, and so on.
     `columns[j]`, as the htmx table writes it, and `null` for a missing
     value.
 - `CancelledResponse.to_json()`: `{"seq": 12, "cancelled": true}`.
+- `ColumnStatsRequest`: `seq` comes from the same sequence as the reads'
+  (the page increases it with each request of either kind), and `column`
+  is the column's position in the input. Both are checked as in
+  `ReadRequest`; `column_stats` raises `ValueError` for a column at or past
+  the number of columns.
+- `ColumnStatsResponse.to_json()`: the summary of the column over every
+  row, whatever the filters:
+
+  ```json
+  {"seq": 31, "column": {"name": "f00", "type": "f64"}, "rows": 100000000, "nulls": 0,
+   "histogram": {"kind": "float", "minimum": "0", "maximum": "1",
+                 "bins": [{"lower": "0", "upper": "0.05", "count": 4999213, "in_filter": true}]},
+   "values": null, "others": 0}
+  ```
+
+  - `rows` is the table's rows and `nulls` the column's missing values.
+  - `histogram` (`StatsHistogram` of `StatsBin`s): integers up to 64
+    bits, floats, dates, and datetimes, cut and written as the htmx table's
+    histogram (at most 20 bins; NaN and infinite floats are in no bin;
+    `kind` is `"integer"` for integers, dates, and datetimes and `"float"`
+    for floats). `null` for the other columns and for a column without a
+    value to count (only missing values, NaN, or infinite values).
+  - `values` (`StatsValue`s): categoricals, enums, and bools, each value
+    (as text; `true` / `false` for bools) with its rows, the most frequent
+    first (ties by value), at most 1,000 (`reader.MAX_VALUES`); `others` is
+    the rows of the values after them. An empty list when every value is
+    missing, and `null` (with `others` 0) for the other columns.
+  - Other columns (strings, `Int128`, and so on) have only `rows` and
+    `nulls`.
+  - `in_filter` is always `true` for now (no filter yet).
 
 The reader reads only the ranges asked for
 (`lazy.select(<columns>).slice(start, stop - start)`); it reads nothing
 ahead. The page reads ahead by asking for more than it shows. Errors while
 reading (a file that cannot be read, and so on) are raised by `read`.
+
+`column_stats` counts a column's summary in a thread of its own (the
+histogram with `count_column_histograms` of `awesome_datatable`, the values
+with its `value_counts`), waits for it, and keeps it by column for the
+reader's life: a later request for the column returns it at once, and a
+request while the column is counted waits for that counting instead of
+starting another. A counting that fails raises in every request waiting for
+it and is forgotten, so the next request counts again.
 
 ### Cancelling
 
@@ -814,6 +853,11 @@ same `seq` at the same time, the later replaces the earlier, and `cancel`
 stops the later. The component only offers this entry: stopping work that
 does not stop (by killing a child process that reads) is the application's
 part.
+
+Reads and summaries share the `seq` of `cancel`. A cancelled
+`column_stats` returns `CancelledResponse(seq)` at once (it waits in steps
+of 5ms), but the counting goes on to its end and its summary is kept, so
+the column's menu opened again shows it at once.
 
 ### Page
 
@@ -836,12 +880,13 @@ app.mount("/static/large", StaticFiles(directory=STATIC_DIR), name="large")
   const table = mountLargeTable(document.getElementById("table"), {
     infoUrl: "/large/info",     // GET  -> TableInfo
     readUrl: "/large/read",     // POST ReadRequest -> ReadResponse or CancelledResponse
+    statsUrl: "/large/stats",   // POST ColumnStatsRequest -> ColumnStatsResponse or CancelledResponse
     cancelUrl: "/large/cancel", // POST CancelRequest (its response is not read)
   });
 </script>
 ```
 
-- The three URLs are required; the application decides the routes (see
+- The four URLs are required; the application decides the routes (see
   [Routes of an application](#routes-of-an-application)). The `POST`s send
   `Content-Type: application/json`.
 - The element gets the classes `dt-root` and `dt-large`, so the `--dt-*`
@@ -868,6 +913,28 @@ app.mount("/static/large", StaticFiles(directory=STATIC_DIR), name="large")
   the wheel and the arrow and page keys move by whole rows (columns).
 - A table without rows shows its header only; one without columns shows
   its row numbers only. Neither reads.
+- Each column header has a button right of the column name (a down
+  chevron, `aria-haspopup="dialog"`, `aria-label="<name> menu"`,
+  `aria-expanded`) that opens the column's menu, a popover (the Popover
+  API, as the htmx table's menus) placed under the button. One menu is
+  open at a time: a click on another column's button moves it there, and
+  the open column's button, a click outside, or Esc closes it. The menu
+  follows its column as the table scrolls, and stays where it is while the
+  column is out of view.
+- The menu shows the column's name and type, `<rows> rows`, `<nulls> null`,
+  and the histogram (bars, with the smallest and largest value under them)
+  or the bars of the 5 most frequent values, followed by `<n> others` when
+  more values have rows (the rows of the values listed after the fifth and
+  of `others`). A string column shows only the counts.
+- The first time a column's menu opens, the page posts its
+  `ColumnStatsRequest` to `statsUrl` and shows `Loading…` until the summary
+  arrives; it keeps the summary by column for the table's life and does
+  not ask again. Closing the menu before the summary arrives aborts the
+  `fetch` and posts its `seq` to `cancelUrl`. A response whose `seq` is not
+  the latest summary's, and `{"cancelled": true}`, are dropped. A summary
+  that fails is logged with `console.error` and shows
+  `Failed to load the column summary.` in the menu; opening the menu again
+  asks again.
 
 The handle that `mountLargeTable` returns:
 
@@ -877,7 +944,7 @@ The handle that `mountLargeTable` returns:
 | `scrollToColumn(position, { highlight })` | Shows the column just right of the row numbers; the rows in view stay. With `highlight: true`, its header gets `dt-large-jump` for 1.5 seconds; a later highlight moves it and starts the time again. |
 | `scrollToRow(row)` | Shows the row at the top; the columns in view stay. |
 | `cancel()` | Aborts the read on its way, if any, and posts its cancel. |
-| `destroy()` | Cancels, stops listening (events and `ResizeObserver`), and empties the element. |
+| `destroy()` | Cancels, closes the column menu (cancelling the summary on its way), stops listening (events and `ResizeObserver`), and empties the element. |
 
 Elements and classes of the large table:
 
@@ -896,11 +963,23 @@ Elements and classes of the large table:
 | `.dt-large-null`, `.dt-large-pending` | An empty cell of a missing value, and of a value not received yet. |
 | `.dt-large-colhead.dt-large-jump` | The header of the column scrolled to with `highlight: true`, for 1.5 seconds (background `--dt-accent-soft`). |
 | `.dt-large-probe` | Hidden elements sized by the variables, which the script measures. |
+| `.dt-large-colhead-name`, `.dt-large-menu-button` | The first line of a column's header: its name and the button opening its menu. |
+| `.dt-large-menu` | The column menu (`popover`, `role="dialog"`, `aria-label="<name> menu"`), one per table. |
+| `.dt-large-menu-section`, `.dt-large-menu-title`, `.dt-large-menu-name` | The menu's parts, the first with the column's name and type. |
+| `.dt-large-stats-counts`, `.dt-large-stats-rows`, `.dt-large-stats-nulls` | `<rows> rows` and `<nulls> null`. |
+| `.dt-large-stats-loading`, `.dt-large-stats-error` | `Loading…` (`role="status"`) and `Failed to load the column summary.` (`role="alert"`). |
+| `.dt-large-histogram`, `.dt-large-bins`, `.dt-large-bin`, `.dt-large-bin-bar`, `.dt-large-ticks` | The histogram: an inline SVG (`role="img"`) of the bins, each with a `<title>` of its values and rows, and the smallest and largest value under it. |
+| `.dt-large-top-values`, `.dt-large-top-value`, `.dt-large-top-bar`, `.dt-large-top-label`, `.dt-large-count`, `.dt-large-top-others` | The most frequent values: a list of bars with the value and its rows, and the line of the others. |
+| `.dt-large-out` | A bin or a value outside the filter (faded; none for now). |
 
 The large table uses `--dt-fg`, `--dt-muted`, `--dt-border`, `--dt-bg`,
-`--dt-header-bg`, `--dt-row-hover-bg`, `--dt-accent-soft`, `--dt-danger`, `--dt-radius`,
-`--dt-font`, `--dt-font-size`, `--dt-mono-font`, `--dt-col-width` (width of
-each column), and `--dt-max-height` (height of the scroll box) as the htmx
+`--dt-header-bg`, `--dt-row-hover-bg`, `--dt-accent`, `--dt-accent-soft`,
+`--dt-danger`, `--dt-radius`, `--dt-font`, `--dt-font-size`,
+`--dt-mono-font`, `--dt-col-width` (width of each column),
+`--dt-max-height` (height of the scroll box), `--dt-menu-bg`,
+`--dt-menu-shadow`, `--dt-menu-max-width` (the column menu),
+`--dt-histogram-width`, `--dt-histogram-height`, `--dt-histogram-fg`, and
+`--dt-histogram-out-opacity` (the bars in the menu) as the htmx
 table does (see [CSS variables](#css-variables); the dark scheme is not
 there yet), and two of its own:
 
@@ -928,6 +1007,7 @@ empty element with the table's handle:
   const table = mountLargeTable(document.getElementById("table"), {
     infoUrl: "/large/info",
     readUrl: "/large/read",
+    statsUrl: "/large/stats",
     cancelUrl: "/large/cancel",
   });
   const index = mountColumnIndex(document.getElementById("index"), table, { jumpable: true });
@@ -985,7 +1065,7 @@ framework. A sketch, whatever the framework:
 ```python
 import json
 
-from awesome_datatable_large import CancelRequest, ReadRequest
+from awesome_datatable_large import CancelRequest, ColumnStatsRequest, ReadRequest
 
 
 def table_info() -> str:
@@ -1000,10 +1080,19 @@ def read_cells(body: bytes) -> tuple[int, str]:
     return 200, json.dumps(reader.read(request).to_json())
 
 
+def column_summary(body: bytes) -> tuple[int, str]:
+    try:
+        request = ColumnStatsRequest.from_json(json.loads(body))
+        response = reader.column_stats(request)
+    except ValueError as error:  # also invalid JSON, or a column past the end
+        return 400, json.dumps({"error": str(error)})
+    return 200, json.dumps(response.to_json())
+
+
 def cancel_read(body: bytes) -> str:
     seq = CancelRequest.from_json(json.loads(body)).seq
     return json.dumps({"cancelled": reader.cancel(seq)})
 ```
 
-Run `read_cells` on a worker thread (not on the event loop) so that a
-cancel request can arrive while a read runs.
+Run `read_cells` and `column_summary` on a worker thread (not on the event
+loop) so that a cancel request can arrive while a read or a summary runs.

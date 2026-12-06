@@ -12,8 +12,13 @@ from .messages import (
     CancelledResponse,
     CancelRequest,
     ColumnInfo,
+    ColumnStatsRequest,
+    ColumnStatsResponse,
     ReadRequest,
     ReadResponse,
+    StatsBin,
+    StatsHistogram,
+    StatsValue,
     TableInfo,
 )
 
@@ -22,7 +27,12 @@ __all__ = [
     "CancelRequest",
     "CancelledResponse",
     "ColumnInfo",
+    "ColumnStatsRequest",
+    "ColumnStatsResponse",
     "ReadRequest",
     "ReadResponse",
+    "StatsBin",
+    "StatsHistogram",
+    "StatsValue",
     "TableInfo",
 ]

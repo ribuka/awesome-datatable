@@ -1,4 +1,4 @@
-"""Reading ranges of rows by ranges of columns of a large table with polars.
+"""Reading cells and column summaries of a large table with polars.
 
 This is the only module of the package that imports polars and
 ``awesome_datatable``; the package does not re-export it.
@@ -10,40 +10,74 @@ import contextlib
 import os
 import threading
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import polars as pl
 from polars.lazyframe.in_process import InProcessQuery
 
+from awesome_datatable.counts import counts_by_value, value_counts
 from awesome_datatable.formatting import dtype_label, format_value
+from awesome_datatable.histograms import (
+    Histogram,
+    bin_kind,
+    count_column_histograms,
+    has_top_values,
+)
 
 from .messages import (
     CancelledResponse,
     ColumnInfo,
+    ColumnStatsRequest,
+    ColumnStatsResponse,
     ReadRequest,
     ReadResponse,
+    StatsBin,
+    StatsHistogram,
+    StatsValue,
     TableInfo,
 )
 
-# Seconds between two looks at a running read and its cancel mark.
+# Seconds between two looks at a running read or summary and its cancel mark.
 POLL_INTERVAL = 0.005
+# Most values of a categorical, enum, or boolean column in its summary.
+MAX_VALUES = 1000
 
 
 @dataclass(eq=False)
-class _RunningRead:
-    """A read in progress and its cancel mark.
+class _Running:
+    """A read or a column summary in progress and its cancel mark.
 
     Parameters
     ----------
-    query : InProcessQuery
-        The polars query running in the background.
+    query : InProcessQuery or None
+        The polars query of a read, running in the background; ``None`` for
+        a column summary, whose counting goes on when it is cancelled.
     cancelled : threading.Event
-        Set when the read is cancelled.
+        Set when the request is cancelled.
     """
 
-    query: InProcessQuery
+    query: InProcessQuery | None
     cancelled: threading.Event = field(default_factory=threading.Event)
+
+
+@dataclass(eq=False)
+class _StatsJob:
+    """The counting of a column's summary, shared by the requests for it.
+
+    Parameters
+    ----------
+    done : threading.Event
+        Set when the counting has ended, with a result or an error.
+    result : ColumnStatsResponse or None
+        The summary (its ``seq`` is 0; each request gets its own).
+    error : Exception or None
+        What the counting raised.
+    """
+
+    done: threading.Event = field(default_factory=threading.Event)
+    result: ColumnStatsResponse | None = None
+    error: Exception | None = None
 
 
 def _cut(span: tuple[int, int], total: int) -> tuple[int, int]:
@@ -123,8 +157,8 @@ def _cell_texts(column: pl.Series) -> list[str | None]:
 class LargeTableReader:
     """Reads ranges of rows by ranges of columns of a table as JSON values.
 
-    ``read``, ``cancel``, and ``info`` may be called at the same time from
-    different threads (such as the threads of a web server).
+    ``read``, ``column_stats``, ``cancel``, and ``info`` may be called at the
+    same time from different threads (such as the threads of a web server).
 
     Parameters
     ----------
@@ -190,8 +224,12 @@ class LargeTableReader:
                 for name, dtype in schema.items()
             ),
         )
-        self._running: dict[int, _RunningRead] = {}
+        self._schema = schema
+        self._running: dict[int, _Running] = {}
         self._lock = threading.Lock()
+        # Summaries by column position, counted or being counted.
+        self._stats: dict[int, _StatsJob] = {}
+        self._stats_lock = threading.Lock()
 
     @property
     def cache_dir(self) -> Path:
@@ -291,7 +329,7 @@ class LargeTableReader:
             .slice(rows[0], rows[1] - rows[0])
             .collect(background=True)
         )
-        running = _RunningRead(query=query)
+        running = _Running(query=query)
         with self._lock:
             self._running[seq] = running
         ended = False
@@ -314,15 +352,181 @@ class LargeTableReader:
                 self._settle(seq, running)
                 _keep_until_ended(query)
 
-    def _settle(self, seq: int, running: _RunningRead) -> bool:
-        """Decide whether a read ends with its result or as cancelled.
+    def column_stats(
+        self, request: ColumnStatsRequest
+    ) -> ColumnStatsResponse | CancelledResponse:
+        """Return the summary of a column over every row.
+
+        The summary does not depend on the filters, so each column is
+        counted once in the reader's life: a later request for it returns
+        the summary kept, and a request while it is being counted waits for
+        that counting instead of starting another.
+
+        Parameters
+        ----------
+        request : ColumnStatsRequest
+            The column, by its position in the input.
+
+        Returns
+        -------
+        ColumnStatsResponse or CancelledResponse
+            The summary, or ``CancelledResponse`` as soon as ``cancel`` is
+            called with ``request.seq`` while it is counted. The counting
+            goes on in its thread to the end and its summary is kept.
+
+        Raises
+        ------
+        ValueError
+            If ``request.column`` is not below the number of columns.
+        Exception
+            What polars raised while counting (a file that cannot be read,
+            and so on); a later request counts the column again.
+        """
+        total = self._info.total_columns
+        if request.column >= total:
+            raise ValueError(f"column must be below {total}, not {request.column}")
+        job = self._stats_job(request.column)
+        if not job.done.is_set():
+            running = _Running(query=None)
+            with self._lock:
+                self._running[request.seq] = running
+            ended = False
+            try:
+                while not running.cancelled.is_set():
+                    if job.done.wait(POLL_INTERVAL):
+                        ended = True
+                        break
+            finally:
+                kept = self._settle(request.seq, running)
+            if not (ended and kept):
+                return CancelledResponse(seq=request.seq)
+        if job.error is not None:
+            raise job.error
+        assert job.result is not None
+        return replace(job.result, seq=request.seq)
+
+    def _stats_job(self, column: int) -> _StatsJob:
+        """Return the counting of a column's summary, starting it if needed.
+
+        Parameters
+        ----------
+        column : int
+            Column, by its position in the input.
+
+        Returns
+        -------
+        _StatsJob
+            The counting kept for the column, or a new one running in a
+            daemon thread.
+        """
+        with self._stats_lock:
+            job = self._stats.get(column)
+            if job is None:
+                job = _StatsJob()
+                self._stats[column] = job
+                threading.Thread(
+                    target=self._count_stats,
+                    args=(column, job),
+                    name="large-table-column-stats",
+                    daemon=True,
+                ).start()
+        return job
+
+    def _count_stats(self, column: int, job: _StatsJob) -> None:
+        """Count a column's summary into its job, in the job's thread.
+
+        Parameters
+        ----------
+        column : int
+            Column, by its position in the input.
+        job : _StatsJob
+            Where the summary or the error goes. A job that fails is
+            forgotten, so that a later request counts the column again.
+        """
+        try:
+            job.result = self._summarize(column)
+        except Exception as error:  # noqa: BLE001 - handed to the requests waiting for it
+            job.error = error
+            with self._stats_lock:
+                if self._stats.get(column) is job:
+                    del self._stats[column]
+        finally:
+            job.done.set()
+
+    def _summarize(self, column: int) -> ColumnStatsResponse:
+        """Count the summary of a column over every row.
+
+        Parameters
+        ----------
+        column : int
+            Column, by its position in the input, within the table.
+
+        Returns
+        -------
+        ColumnStatsResponse
+            The summary with ``seq`` 0: the histogram of a column that
+            ``bin_kind`` cuts (``count_column_histograms``, as the htmx
+            table counts it), the values of one that ``has_top_values``
+            (the most frequent first, ties by value, at most
+            ``MAX_VALUES``), and the missing values of every column.
+        """
+        info = self._info.columns[column]
+        name = info.name
+        dtype = self._schema[name]
+        lazy = self._lazy.select(name)
+        topped = has_top_values(dtype)
+        counted = (
+            lazy.select(
+                pl.col(name).null_count().alias("nulls"),
+                *([value_counts(name).alias("values")] if topped else []),
+            )
+            .collect()
+            .row(0, named=True)
+        )
+
+        histogram = None
+        if bin_kind(dtype) is not None:
+            found = count_column_histograms(lazy, [name], {name: dtype}).get(name)
+            if isinstance(found, Histogram):
+                histogram = StatsHistogram(
+                    kind=found.kind,
+                    minimum=found.minimum,
+                    maximum=found.maximum,
+                    bins=tuple(
+                        StatsBin(item.lower, item.upper, item.count, in_filter=True)
+                        for item in found.bins
+                    ),
+                )
+        values = None
+        others = 0
+        if topped:
+            pairs = sorted(
+                counts_by_value(counted["values"]).items(),
+                key=lambda pair: (-pair[1], pair[0]),
+            )
+            values = tuple(
+                StatsValue(value, count, in_filter=True) for value, count in pairs[:MAX_VALUES]
+            )
+            others = sum(count for _, count in pairs[MAX_VALUES:])
+        return ColumnStatsResponse(
+            seq=0,
+            column=info,
+            rows=self._info.total_rows,
+            nulls=counted["nulls"],
+            histogram=histogram,
+            values=values,
+            others=others,
+        )
+
+    def _settle(self, seq: int, running: _Running) -> bool:
+        """Decide whether a request ends with its result or as cancelled.
 
         Parameters
         ----------
         seq : int
             ``seq`` of the request.
-        running : _RunningRead
-            The read.
+        running : _Running
+            The read or the column summary.
 
         Returns
         -------
@@ -346,23 +550,28 @@ class LargeTableReader:
             return True
 
     def cancel(self, seq: int) -> bool:
-        """Cancel the read of a ``seq`` that is running.
+        """Cancel the read or the column summary of a ``seq`` that is running.
+
+        Reads and summaries share the sequence of ``seq``: a cancel finds
+        either.
 
         Parameters
         ----------
         seq : int
-            ``seq`` of the read request.
+            ``seq`` of the read or column stats request.
 
         Returns
         -------
         bool
-            ``True`` if a read of ``seq`` was running and is now cancelled;
-            ``False`` (doing nothing) if none was running, because it ended
-            or never started.
+            ``True`` if a request of ``seq`` was running and is now
+            cancelled; ``False`` (doing nothing) if none was running, because
+            it ended or never started.
 
         Notes
         -----
-        Of two reads of the same ``seq`` at the same time, the later one
+        A cancelled read stops its polars query; a cancelled summary only
+        stops waiting, and its counting goes on to keep the summary. Of two
+        requests of the same ``seq`` at the same time, the later one
         replaces the earlier: this cancels the later one.
         """
         with self._lock:
@@ -370,5 +579,6 @@ class LargeTableReader:
             if running is None:
                 return False
             running.cancelled.set()
-        running.query.cancel()
+        if running.query is not None:
+            running.query.cancel()
         return True

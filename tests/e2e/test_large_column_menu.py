@@ -1,0 +1,279 @@
+"""Browser tests of the large table's column menus: one column's summary, asked for once."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+
+import pytest
+from large_demo_app import CANCEL_URL, STATS_URL, TALL_KINDS, TALL_ROWS, WIDE_ROWS
+from playwright.sync_api import Locator, Page, Request, Route, expect
+
+from awesome_datatable.formatting import format_value
+
+pytestmark = pytest.mark.e2e
+
+# Positions of the tall demo table's columns.
+VALUE, NAME, TIME, FLAG, KIND = 1, 2, 3, 4, 6
+
+
+def _wait_for(page: Page, check: Callable[[], bool], timeout_ms: float = 5000) -> None:
+    """Wait until a check on the test's side holds, failing after a timeout."""
+    deadline = time.monotonic() + timeout_ms / 1000
+    while not check():
+        assert time.monotonic() < deadline, "the condition did not hold in time"
+        page.wait_for_timeout(50)
+
+
+def _bodies(page: Page, url: str) -> list[dict]:
+    """Collect the JSON bodies of the requests to a URL that the page sends from now on."""
+    bodies: list[dict] = []
+
+    def on_request(request: Request) -> None:
+        """Record the body of a request to the URL."""
+        if request.url.endswith(url):
+            bodies.append(json.loads(request.post_data or "null"))
+
+    page.on("request", on_request)
+    return bodies
+
+
+def _open(page: Page, url: str, width: int = 1800) -> None:
+    """Open the demo page, by default wide enough for every column, and wait for the table information."""
+    page.set_viewport_size({"width": width, "height": 720})
+    page.goto(url)
+    page.evaluate("() => window.largeTable.ready")
+
+
+def _button(page: Page, name: str) -> Locator:
+    """Return the button opening a column's menu."""
+    return page.get_by_role("button", name=f"{name} menu", exact=True)
+
+
+def _menu(page: Page) -> Locator:
+    """Return the column menu."""
+    return page.locator(".dt-large-menu")
+
+
+def test_menu_asks_for_its_column_once_and_shows_the_histogram(page: Page, large_server_url: str) -> None:
+    """A float column's menu asks for that column only, then shows its rows and its bins."""
+    stats = _bodies(page, STATS_URL)
+    _open(page, large_server_url)
+    button = _button(page, "value")
+    expect(button).to_have_attribute("aria-haspopup", "dialog")
+    expect(button).to_have_attribute("aria-expanded", "false")
+
+    button.click()
+
+    menu = _menu(page)
+    expect(menu).to_be_visible()
+    expect(menu).to_have_attribute("role", "dialog")
+    expect(menu).to_have_attribute("aria-label", "value menu")
+    expect(menu.locator(".dt-large-stats-rows")).to_have_text(f"{TALL_ROWS} rows")
+    expect(menu.locator(".dt-large-stats-nulls")).to_have_text("0 null")
+    expect(menu.locator(".dt-large-menu-title")).to_have_text("value f64")
+    bins = menu.locator(".dt-large-bin")
+    expect(bins.first).to_be_attached()
+    assert 0 < bins.count() <= 20
+    expect(menu.locator(".dt-large-ticks span")).to_have_text(["0", format_value((TALL_ROWS - 1) / 4)])
+    expect(menu.locator(".dt-large-top-values")).to_have_count(0)
+    expect(button).to_have_attribute("aria-expanded", "true")
+    assert len(stats) == 1
+    assert stats[0]["column"] == VALUE
+
+    page.keyboard.press("Escape")
+    expect(menu).to_be_hidden()
+    expect(button).to_have_attribute("aria-expanded", "false")
+    button.click()
+
+    expect(menu.locator(".dt-large-stats-rows")).to_have_text(f"{TALL_ROWS} rows")
+    expect(menu.locator(".dt-large-bin")).to_have_count(bins.count())
+    page.wait_for_timeout(200)
+    assert len(stats) == 1
+
+
+def test_menu_of_a_categorical_column_shows_five_values_and_the_others(
+    page: Page, large_server_url: str
+) -> None:
+    """A categorical column shows its 5 most frequent values and the rows of the rest."""
+    stats = _bodies(page, STATS_URL)
+    _open(page, large_server_url)
+
+    _button(page, "kind").click()
+
+    menu = _menu(page)
+    values = menu.locator(".dt-large-top-value:not(.dt-large-top-others)")
+    expect(values).to_have_count(5)
+    expect(values.locator(".dt-large-top-label")).to_have_text([f"kind-{index}" for index in range(5)])
+    expect(values.first.locator(".dt-large-count")).to_have_text(str(TALL_ROWS // TALL_KINDS))
+    others = (TALL_KINDS - 5) * TALL_ROWS // TALL_KINDS
+    expect(menu.locator(".dt-large-top-others")).to_have_text(f"{others} others")
+    expect(menu.locator(".dt-large-histogram")).to_have_count(0)
+    assert [body["column"] for body in stats] == [KIND]
+
+
+def test_menus_of_a_bool_and_a_text_column(page: Page, large_server_url: str) -> None:
+    """A bool column lists both values without others; a text column has only its counts."""
+    _open(page, large_server_url)
+    menu = _menu(page)
+
+    _button(page, "flag").click()
+
+    values = menu.locator(".dt-large-top-value")
+    expect(values.locator(".dt-large-top-label")).to_have_text(["false", "true"])
+    expect(menu.locator(".dt-large-top-others")).to_have_count(0)
+
+    _button(page, "name").click()
+
+    expect(menu).to_have_attribute("aria-label", "name menu")
+    expect(menu.locator(".dt-large-stats-rows")).to_have_text(f"{TALL_ROWS} rows")
+    expect(menu.locator(".dt-large-histogram, .dt-large-top-values")).to_have_count(0)
+
+
+def test_one_menu_is_open_and_its_button_closes_it(page: Page, large_server_url: str) -> None:
+    """Opening another column's menu moves the menu there; the open column's button closes it."""
+    _open(page, large_server_url)
+    menu = _menu(page)
+    value, time_button = _button(page, "value"), _button(page, "time")
+
+    value.click()
+    expect(menu.locator(".dt-large-bin").first).to_be_attached()
+    time_button.click()
+
+    expect(menu).to_have_attribute("aria-label", "time menu")
+    expect(menu.locator(".dt-large-ticks span").first).to_have_text("2026-01-01 00:00:00")
+    expect(page.locator(".dt-large-menu:popover-open")).to_have_count(1)
+    expect(value).to_have_attribute("aria-expanded", "false")
+    expect(time_button).to_have_attribute("aria-expanded", "true")
+    menu_box = menu.bounding_box()
+    button_box = time_button.bounding_box()
+    assert menu_box is not None and button_box is not None
+    assert menu_box["y"] >= button_box["y"] + button_box["height"]
+
+    time_button.click()
+
+    expect(menu).to_be_hidden()
+    expect(time_button).to_have_attribute("aria-expanded", "false")
+
+
+def test_closing_before_the_summary_cancels_it_and_drops_its_late_answer(
+    page: Page, large_server_url: str, held_routes: list[Route]
+) -> None:
+    """A menu closed while loading posts the cancel; the held answer never shows elsewhere."""
+    page.route(f"**{STATS_URL}", lambda route: held_routes.append(route))
+    cancels = _bodies(page, CANCEL_URL)
+    _open(page, large_server_url)
+    menu = _menu(page)
+
+    _button(page, "value").click()
+
+    expect(menu.locator(".dt-large-stats-loading")).to_have_text("Loading…")
+    _wait_for(page, lambda: len(held_routes) == 1)
+    first = held_routes[0]
+    first_seq = json.loads(first.request.post_data)["seq"]
+
+    page.keyboard.press("Escape")
+
+    expect(menu).to_be_hidden()
+    _wait_for(page, lambda: cancels == [{"seq": first_seq}])
+
+    _button(page, "time").click()
+
+    _wait_for(page, lambda: len(held_routes) == 2)
+    second = held_routes[1]
+    assert json.loads(second.request.post_data) == {"seq": first_seq + 1, "column": TIME}
+    stale = {
+        "seq": first_seq,
+        "column": {"name": "value", "type": "f64"},
+        "rows": 1,
+        "nulls": 7,
+        "histogram": {
+            "kind": "float",
+            "minimum": "stale",
+            "maximum": "stale",
+            "bins": [{"lower": "stale", "upper": "stale", "count": 1, "in_filter": True}],
+        },
+        "values": None,
+        "others": 0,
+    }
+    first.fulfill(json=stale)
+    page.wait_for_timeout(200)
+    expect(menu.locator(".dt-large-stats-loading")).to_have_text("Loading…")
+
+    second.fallback()
+
+    expect(menu.locator(".dt-large-stats-rows")).to_have_text(f"{TALL_ROWS} rows")
+    expect(menu.locator(".dt-large-ticks span").first).to_have_text("2026-01-01 00:00:00")
+    expect(menu.get_by_text("stale")).to_have_count(0)
+    assert len(cancels) == 1
+
+
+def test_failed_summary_is_shown_in_the_menu(
+    page: Page, large_server_url: str, expected_console_errors: list[str]
+) -> None:
+    """A summary answered 500 shows the failure; the menu opened again asks again."""
+    expected_console_errors.extend(["failed to load the column summary", "status of 500"])
+    stats = _bodies(page, STATS_URL)
+    _open(page, large_server_url)
+    page.route(f"**{STATS_URL}", lambda route: route.fulfill(status=500, body="boom"))
+    menu = _menu(page)
+    button = _button(page, "value")
+
+    button.click()
+
+    expect(menu.locator(".dt-large-stats-error")).to_have_text("Failed to load the column summary.")
+    page.unroute(f"**{STATS_URL}")
+    page.keyboard.press("Escape")
+
+    button.click()
+
+    expect(menu.locator(".dt-large-stats-rows")).to_have_text(f"{TALL_ROWS} rows")
+    expect(menu.locator(".dt-large-stats-error")).to_have_count(0)
+    assert [body["column"] for body in stats] == [VALUE, VALUE]
+
+
+def test_cancelled_answer_leaves_the_menu_loading(page: Page, large_server_url: str) -> None:
+    """``{"cancelled": true}`` of the latest summary changes nothing in the menu."""
+    _open(page, large_server_url)
+
+    def answer_cancelled(route: Route) -> None:
+        """Answer the summary as cancelled."""
+        seq = json.loads(route.request.post_data)["seq"]
+        route.fulfill(json={"seq": seq, "cancelled": True})
+
+    page.route(f"**{STATS_URL}", answer_cancelled)
+
+    _button(page, "value").click()
+
+    page.wait_for_timeout(200)
+    expect(_menu(page).locator(".dt-large-stats-loading")).to_have_text("Loading…")
+
+
+@pytest.mark.large_table("wide")
+def test_menu_follows_its_column_and_destroy_closes_it(page: Page, large_server_url: str) -> None:
+    """The open menu moves with its column as the table scrolls, stays once it is out of view; destroy closes it."""
+    _open(page, large_server_url, width=1200)
+    menu = _menu(page)
+    _button(page, "c0002").click()
+    expect(menu.locator(".dt-large-stats-rows")).to_have_text(f"{WIDE_ROWS} rows")
+    before = menu.bounding_box()
+    assert before is not None
+
+    page.evaluate("() => window.largeTable.scrollToColumn(1)")
+
+    _wait_for(page, lambda: abs((menu.bounding_box() or before)["x"] - (before["x"] - 192)) < 2)
+    moved = menu.bounding_box()
+    assert moved is not None
+
+    page.evaluate("() => window.largeTable.scrollToColumn(100)")
+
+    expect(_button(page, "c0100")).to_be_visible()
+    expect(_button(page, "c0002")).to_have_count(0)
+    expect(menu).to_be_visible()
+    assert menu.bounding_box() == moved
+    expect(page.locator('.dt-large-menu-button[aria-expanded="true"]')).to_have_count(0)
+
+    page.evaluate("() => window.largeTable.destroy()")
+
+    expect(page.locator(".dt-large-menu")).to_have_count(0)

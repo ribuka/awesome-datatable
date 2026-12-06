@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import Literal
@@ -305,21 +305,46 @@ def count_histograms(
     Returns
     -------
     dict[str, ColumnHistogram]
-        By column name, a ``Histogram`` of each number, date, and datetime
-        column (``bin_kind``; NaN and infinite floats are not counted) and
-        the ``TopValues`` of each categorical, enum, and boolean column
-        (``has_top_values``), every bin and value in the filter. A column
-        without a non-null value has none.
+        ``count_column_histograms`` of the columns of ``config``.
+    """
+    return count_column_histograms(frame, [column.name for column in config.columns], schema)
+
+
+def count_column_histograms(
+    frame: pl.DataFrame | pl.LazyFrame,
+    names: Sequence[str],
+    schema: Mapping[str, pl.DataType] | None = None,
+) -> dict[str, ColumnHistogram]:
+    """Count the distribution of the named columns over every row.
+
+    Two queries count every column at once: one for the smallest and
+    largest values and the counts of the values, one for the bins.
+
+    Parameters
+    ----------
+    frame : pl.DataFrame | pl.LazyFrame
+        Every row of the table.
+    names : Sequence[str]
+        Columns to count, in the order of the result.
+    schema : Mapping[str, pl.DataType] | None, default None
+        Column types of the frame; collected from it if ``None``.
+
+    Returns
+    -------
+    dict[str, ColumnHistogram]
+        By column name, in the order of ``names``, a ``Histogram`` of each
+        number, date, and datetime column (``bin_kind``; NaN and infinite
+        floats are not counted) and the ``TopValues`` of each categorical,
+        enum, and boolean column (``has_top_values``), every bin and value
+        in the filter. A column without a non-null value has none.
     """
     lazy = frame.lazy()
     if schema is None:
         schema = lazy.collect_schema()
     binned = {
-        column.name: kind
-        for column in config.columns
-        if (kind := bin_kind(schema[column.name])) is not None
+        name: kind for name in names if (kind := bin_kind(schema[name])) is not None
     }
-    topped = [column.name for column in config.columns if has_top_values(schema[column.name])]
+    topped = [name for name in names if has_top_values(schema[name])]
     if not binned and not topped:
         return {}
 
@@ -386,8 +411,7 @@ def count_histograms(
             values=tuple(TopValue(value, count, True) for value, count in pairs[:TOP_VALUES]),
             others=sum(count for _, count in pairs[TOP_VALUES:]),
         )
-    order = [column.name for column in config.columns]
-    return {name: histograms[name] for name in order if name in histograms}
+    return {name: histograms[name] for name in names if name in histograms}
 
 
 def mark_histograms(
