@@ -753,10 +753,11 @@ lazy_reader = LargeTableReader(lazy_frame, cache_dir=app_cache_dir, cache_key="s
 - `cache_dir` is required and must be an existing directory: the
   application decides where the caches of sorts and filters go, and when to
   delete them. The component never picks a default place (such as the
-  temporary directory). Nothing is written there yet.
+  temporary directory). See [Sort and filter caches](#sort-and-filter-caches).
 - `cache_key` names the data of a `LazyFrame` for those caches and is
-  required with one. A list of files has its key from the files themselves
-  (paths, sizes, and modification times), so `cache_key` must be left out.
+  required with one: give another key when the data changes. A list of
+  files has its key from the files themselves (absolute paths, sizes, and
+  modification times), so `cache_key` must be left out.
 - The schema and the number of rows are read once, when the reader is made.
 - `ValueError`: an empty list of files, a `cache_dir` that is not an
   existing directory, a `LazyFrame` without `cache_key` (or with an empty
@@ -775,13 +776,15 @@ travels: HTTP, a pipe to a child process, and so on.
 | Call | Request | Response |
 | --- | --- | --- |
 | `reader.info()` | None | `TableInfo` |
-| `reader.read(ReadRequest.from_json(data))` | `{"seq": 12, "rows": [1000, 1100], "columns": [20, 70]}` | `ReadResponse` or `CancelledResponse` |
-| `reader.column_stats(ColumnStatsRequest.from_json(data))` | `{"seq": 31, "column": 20}` | `ColumnStatsResponse` or `CancelledResponse` |
+| `reader.read(ReadRequest.from_json(data))` | `{"seq": 12, "rows": [1000, 1100], "columns": [20, 70]}`, optionally with `"view"` | `ReadResponse` or `CancelledResponse` |
+| `reader.column_stats(ColumnStatsRequest.from_json(data))` | `{"seq": 31, "column": 20}`, optionally with `"view"` | `ColumnStatsResponse` or `CancelledResponse` |
 | `reader.cancel(CancelRequest.from_json(data).seq)` | `{"seq": 12}` | `True` if a read or a summary of `seq` was running |
 
 - `TableInfo.to_json()`: `{"total_rows": 100000000, "total_columns": 60,
-  "columns": [{"name": "i00", "type": "i64"}, ...]}`, every column in the
-  input's order. The page reads it first for the table's size and headers.
+  "columns": [{"name": "i00", "type": "i64", "filter": "number"}, ...]}`,
+  every column in the input's order. The page reads it first for the
+  table's size and headers. `filter` (`ColumnInfo.filter`) is the kind of
+  the column's filter, from its type (see [Sort and filters](#sort-and-filters)).
 - `ReadRequest`: `seq` is a number the page increases with each request.
   `rows` and `columns` are half-open ranges `[start, stop)`; columns are
   counted by their position in the input. Each value must be a
@@ -790,12 +793,18 @@ travels: HTTP, a pipe to a child process, and so on.
   not an object, a missing, wrong, or unknown field.
 - `ReadResponse.to_json()`: `{"seq": 12, "total_rows": 100000000,
   "total_columns": 60, "rows": [1000, 1100], "columns": [{"name": "f00",
-  "type": "f64"}], "cells": [["0.12", null]]}`.
+  "type": "f64", "filter": "number"}], "cells": [["0.12", null]],
+  "row_numbers": [1000, 1001]}`.
+  - `total_rows` is the rows of the view: those of the table, or those
+    the filters keep.
   - `rows` and the columns are the ranges read: the request's, cut at the
-    end of the table (an empty range reads nothing).
+    end of the view and of the table (an empty range reads nothing). With
+    a sort or filter, `rows` are positions in the sorted and filtered rows.
   - `cells` is by column: `cells[j][i]` is row `rows[0] + i` of
     `columns[j]`, as the htmx table writes it, and `null` for a missing
     value.
+  - `row_numbers` is the input position (from 0) of each row read; without
+    a sort or filter it is `list(range(*rows))`.
 - `CancelledResponse.to_json()`: `{"seq": 12, "cancelled": true}`.
 - `ColumnStatsRequest`: `seq` comes from the same sequence as the reads'
   (the page increases it with each request of either kind), and `column`
@@ -826,7 +835,10 @@ travels: HTTP, a pipe to a child process, and so on.
     missing, and `null` (with `others` 0) for the other columns.
   - Other columns (strings, `Int128`, and so on) have only `rows` and
     `nulls`.
-  - `in_filter` is always `true` for now (no filter yet).
+  - `in_filter` marks what the filters of the request's `view` keep, as the
+    htmx table marks it (`mark_histograms`): a bin overlapping the column's
+    range filter (every bin without one), and a value among those chosen
+    (every value when none is chosen). The counts stay those of every row.
 
 The reader reads only the ranges asked for
 (`lazy.select(<columns>).slice(start, stop - start)`); it reads nothing
@@ -840,6 +852,83 @@ reader's life: a later request for the column returns it at once, and a
 request while the column is counted waits for that counting instead of
 starting another. A counting that fails raises in every request waiting for
 it and is forgotten, so the next request counts again.
+
+### Sort and filters
+
+`ReadRequest` and `ColumnStatsRequest` take an optional `view`, the sort
+and filters (`View`, `ViewSort`, `ViewFilters`):
+
+```json
+{"seq": 40, "rows": [0, 100], "columns": [0, 50],
+ "view": {"sort": {"column": "f00", "descending": true},
+          "filters": {"text": {"s00": "v1"}, "equals": {"b00": ["true"]},
+                      "ranges": {"f01": ["0.5", null], "t00": [null, "2025-01-01T00:00"]},
+                      "nulls": {"i00": "is_not_null"}}}}
+```
+
+- `view`, `sort` (or `null`), `filters`, and each kind of filter may be
+  left out; without a sort or filter a read is the one above.
+- Columns are named. Bounds are strings or `null` (a JSON number loses the
+  precision of integers above 2**53) and are read as the htmx table reads
+  them (`parse_bound` of `awesome_datatable`: integers stay integers).
+- The meaning is the htmx table's (`filter_condition` of
+  `awesome_datatable`): `text` keeps values holding every word of the
+  search (words separated by whitespace, case ignored), `equals` values
+  (as text) equal to one of those chosen, `ranges` values within the
+  bounds (both ends included), and `nulls` only the missing values
+  (`is_null`) or the others (`is_not_null`). Every filter must hold;
+  missing values match no search, value, or bound. Blank entries (an empty
+  search, no value, two open bounds, the null filter `""`) filter nothing,
+  and texts lose their surrounding whitespace. There is no search of the
+  whole table.
+- The sort is by one column: missing values last, ties in the input's
+  order, `descending` for the largest first (no sort by absolute values).
+- The kind of each column's filter (`ColumnInfo.filter`) comes from its
+  type:
+
+  | Type | `filter` | Filters |
+  | --- | --- | --- |
+  | `Categorical`, `Enum`, `Boolean` | `"choice"` | `text`, `equals`, `nulls` |
+  | `String` | `"text"` | `text`, `nulls` |
+  | numbers | `"number"` | `ranges`, `nulls` |
+  | `Date`, `Datetime` | `"datetime"` | `ranges`, `nulls` |
+  | others | `null` | none, and no sort |
+
+- `ValueError` (from `from_json`, `read`, or `column_stats`): a view of the
+  wrong shape or with an unknown key, an unknown column, a filter that the
+  column's kind does not take, a sort by a column whose `filter` is
+  `null`, a bound that cannot be read, or a null filter other than
+  `is_null` and `is_not_null`. Answer it with status 400 (see
+  [Routes of an application](#routes-of-an-application)); the page then
+  puts its previous state back.
+
+### Sort and filter caches
+
+A read with a sort or filter takes the rows of the view from its cache:
+the row numbers of the view, in its order, written once under `cache_dir`
+as a Parquet file of one column (`UInt32`, or `UInt64` for a table of
+2**32 rows or more), and read by range. The rows are then read from the
+table by their numbers (rows less than 1,024 apart as one slice, every
+slice at the same time).
+
+- The file is `<cache_dir>/<SHA-256 in hex>.parquet`, the hash of
+  `{"format": 1, "source": ..., "sort": ..., "filters": ...}` as JSON with
+  sorted keys (`source` is `[[absolute path, size, st_mtime_ns], ...]` of
+  the files, or the `cache_key` of a `LazyFrame`). The same view of the
+  same data reuses the file, even in another reader; a changed file (its
+  size or modification time) or another `cache_key` gets another one.
+- The rows are written to a temporary name in the same directory
+  (`<hex>.<random>.tmp`) and renamed when they are all written, so a cache
+  is always whole. Of two requests for the same view at the same time, one
+  writes the file and the other waits for it.
+- The component never deletes a cache file: old ones are only no longer
+  used. Each view of a 100-million-row table takes about 300MB; delete
+  `cache_dir` when the application wants (for example when it ends).
+- `cancel(seq)` while a cache is written stops polars and returns
+  `CancelledResponse(seq)` at once; the temporary file is removed when
+  polars has stopped. A request waiting for another's cache stops waiting.
+  A sort of 100 million rows takes seconds (see `docs/spec.md`); work that
+  does not stop is the application's to kill, as for any read.
 
 ### Cancelling
 
@@ -894,10 +983,13 @@ app.mount("/static/large", StaticFiles(directory=STATIC_DIR), name="large")
   (whose script only looks at `[data-datatable]`).
 - The table reads `infoUrl` once, then shows every row and column by
   scrolling both ways, drawing only the cells in view. The header (column
-  names and types) stays at the top, the row numbers (positions from 0, as
-  in the requests) at the left, and the corner shows the number of rows.
+  names and types) stays at the top, the row numbers (input positions from
+  0, `row_numbers` of the reads) at the left, and the corner shows the
+  number of rows: `<rows> rows`, or `<rows of the view> of <rows> rows`
+  while a filter is in use.
 - It reads the rows and columns in view widened by 1,000 rows above and
-  below and 50 columns on each side, cut at the table's ends, unless the
+  below and 50 columns on each side (only the range in view, with no read-ahead,
+  while a sort or filter is in use), cut at the table's ends, unless the
   range in view is held already or on its way. It keeps only the last
   range received. Before sending a new read while one is on its way, it
   aborts that `fetch` and posts its `seq` to `cancelUrl`.
@@ -926,10 +1018,31 @@ app.mount("/static/large", StaticFiles(directory=STATIC_DIR), name="large")
   or the bars of the 5 most frequent values, followed by `<n> others` when
   more values have rows (the rows of the values listed after the fifth and
   of `others`). A string column shows only the counts.
-- The first time a column's menu opens, the page posts its
-  `ColumnStatsRequest` to `statsUrl` and shows `Loading…` until the summary
-  arrives; it keeps the summary by column for the table's life and does
-  not ask again. Closing the menu before the summary arrives aborts the
+- The menu of a column whose `filter` is not `null` also has:
+  - `Sort ascending`, `Sort descending`, and `Clear sort` buttons, which
+    apply at once. The table is sorted by one column at a time: sorting by
+    another column drops the sort of the first. The sorted column's header
+    shows an up or down triangle (inline SVG) and `aria-sort`.
+  - The filter of its kind: a search box (`text` and `choice`); for
+    `choice`, checkboxes of the summary's values with their rows,
+    narrowed by the words of the search box; `Min` and `Max` (`number`:
+    text boxes with `inputmode="decimal"`; `datetime`: `datetime-local`
+    with `step="1"`); and the null filter (`Any`, `Only null`, `No null`
+    radio buttons). It is a draft, kept when the menu closes, until
+    `Apply`; `Clear filter` removes the column's filter. A filtered column's name
+    is in `--dt-accent`.
+- A change of the sort or filters reads the table again from the top, at
+  the same columns, with a new `seq` and the `view` (aborting and
+  cancelling the read on its way), and asks again for the summary of the
+  open menu under the new filters. When the first answer takes over 300ms,
+  the status line shows `Sorting…` (with a sort) or `Filtering…` and a
+  `Cancel` button, which aborts the read, posts its cancel, and puts the
+  previous state back, read again where it was. A read answered 400 shows
+  `Failed to apply the sort or filter.` and puts the previous state back.
+- The first time a column's menu opens under the filters in use, the page
+  posts its `ColumnStatsRequest` (with the `view`) to `statsUrl` and shows
+  `Loading…` until the summary arrives; it keeps the summary by column and
+  filters for the table's life and does not ask again. Closing the menu before the summary arrives aborts the
   `fetch` and posts its `seq` to `cancelUrl`. A response whose `seq` is not
   the latest summary's, and `{"cancelled": true}`, are dropped. A summary
   that fails is logged with `console.error` and shows
@@ -951,7 +1064,7 @@ Elements and classes of the large table:
 | Selector | Element |
 | --- | --- |
 | `.dt-root.dt-large` | The element the application gave; `aria-busy="true"` while a read is on its way. |
-| `.dt-large-status` | `role="status"`: `Failed to load rows.` or `Failed to load the table.`; empty otherwise. |
+| `.dt-large-status` | `role="status"`: `Failed to load rows.`, `Failed to load the table.`, or `Failed to apply the sort or filter.`; with `.dt-large-status-busy`, `Sorting…` or `Filtering…` and its `.dt-large-status-cancel` button; empty otherwise. |
 | `.dt-large-scroll` | Scroll box (as high as `--dt-max-height` at most, focusable). |
 | `.dt-large-spacer` | Size of the whole table (at most 8,000,000 pixels each way). |
 | `.dt-large-grid` | The cells in view (`role="grid"`, `aria-rowcount` = rows + 1, `aria-colcount` = columns + 1), held in the box while it scrolls. |
@@ -970,7 +1083,14 @@ Elements and classes of the large table:
 | `.dt-large-stats-loading`, `.dt-large-stats-error` | `Loading…` (`role="status"`) and `Failed to load the column summary.` (`role="alert"`). |
 | `.dt-large-histogram`, `.dt-large-bins`, `.dt-large-bin`, `.dt-large-bin-bar`, `.dt-large-ticks` | The histogram: an inline SVG (`role="img"`) of the bins, each with a `<title>` of its values and rows, and the smallest and largest value under it. |
 | `.dt-large-top-values`, `.dt-large-top-value`, `.dt-large-top-bar`, `.dt-large-top-label`, `.dt-large-count`, `.dt-large-top-others` | The most frequent values: a list of bars with the value and its rows, and the line of the others. |
-| `.dt-large-out` | A bin or a value outside the filter (faded; none for now). |
+| `.dt-large-out` | A bin or a value outside the filters (faded). |
+| `.dt-large-colhead.dt-large-filtered` | The header of a filtered column (its name in `--dt-accent`). |
+| `.dt-large-sort-icon` | The triangle of the sorted column, after its name. |
+| `.dt-large-menu-sort`, `.dt-large-menu-item` | The sort buttons of a menu (`aria-pressed` on the sort in use). |
+| `.dt-large-filter`, `.dt-large-filter-field`, `.dt-large-filter-label`, `.dt-large-filter-input` | The filter of a menu (a form) and its labelled inputs. |
+| `.dt-large-choices`, `.dt-large-choice`, `.dt-large-choice-label`, `.dt-large-choice-value` | The values of a choice filter, each a checkbox with its rows (`.dt-large-count`). |
+| `.dt-large-filter-nulls`, `.dt-large-filter-null` | The null filter's radio buttons. |
+| `.dt-large-filter-buttons`, `.dt-large-filter-apply`, `.dt-large-filter-clear` | `Apply` and `Clear`. |
 
 The large table looks like the htmx table through the same variables
 (see [CSS variables](#css-variables)):
@@ -1095,16 +1215,17 @@ def table_info() -> str:
 def read_cells(body: bytes) -> tuple[int, str]:
     try:
         request = ReadRequest.from_json(json.loads(body))
-    except ValueError as error:  # also invalid JSON
+        response = reader.read(request)
+    except ValueError as error:  # also invalid JSON, or a sort or filter that does not fit
         return 400, json.dumps({"error": str(error)})
-    return 200, json.dumps(reader.read(request).to_json())
+    return 200, json.dumps(response.to_json())
 
 
 def column_summary(body: bytes) -> tuple[int, str]:
     try:
         request = ColumnStatsRequest.from_json(json.loads(body))
         response = reader.column_stats(request)
-    except ValueError as error:  # also invalid JSON, or a column past the end
+    except ValueError as error:  # also invalid JSON, a column past the end, or a bad view
         return 400, json.dumps({"error": str(error)})
     return 200, json.dumps(response.to_json())
 
@@ -1115,4 +1236,7 @@ def cancel_read(body: bytes) -> str:
 ```
 
 Run `read_cells` and `column_summary` on a worker thread (not on the event
-loop) so that a cancel request can arrive while a read or a summary runs.
+loop) so that a cancel request can arrive while a read or a summary runs
+(the first read of a sort of 100 million rows takes seconds). Map
+`ValueError` to status 400: the page then shows
+`Failed to apply the sort or filter.` and puts its previous state back.

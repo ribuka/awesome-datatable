@@ -19,7 +19,8 @@ from polars.lazyframe.in_process import InProcessQuery
 
 from awesome_datatable import ColumnConfig, Histogram, TableConfig
 from awesome_datatable.formatting import dtype_label, format_value
-from awesome_datatable.histograms import count_histograms
+from awesome_datatable.histograms import count_histograms, mark_histograms
+from awesome_datatable.state import TableState, parse_bound
 from awesome_datatable_large import (
     CancelledResponse,
     ColumnInfo,
@@ -30,9 +31,11 @@ from awesome_datatable_large import (
     StatsBin,
     StatsHistogram,
     StatsValue,
+    View,
+    ViewFilters,
 )
 from awesome_datatable_large import reader as reader_module
-from awesome_datatable_large.reader import MAX_VALUES, LargeTableReader
+from awesome_datatable_large.reader import MAX_VALUES, LargeTableReader, filter_kind
 
 ROWS = 1_000
 COLUMNS = 30
@@ -490,7 +493,10 @@ def test_column_stats_of_a_histogram_column_is_that_of_the_data_table(
     response = _stats(stats_reader, _position(stats_table, name))
 
     assert response.seq == 8
-    assert response.column == ColumnInfo(name=name, type=dtype_label(stats_table.schema[name]))
+    dtype = stats_table.schema[name]
+    assert response.column == ColumnInfo(
+        name=name, type=dtype_label(dtype), filter=filter_kind(dtype)
+    )
     assert response.rows == 11
     assert response.nulls == stats_table.get_column(name).null_count()
     assert response.histogram == StatsHistogram(
@@ -702,3 +708,93 @@ def test_column_stats_raises_what_polars_raises_and_counts_again(
         stats_reader.column_stats(ColumnStatsRequest(seq=1, column=column))
 
     assert _stats(stats_reader, column, seq=2).histogram is not None
+
+
+@pytest.mark.parametrize(
+    ("name", "bounds"),
+    [
+        ("int", ("4", "18")),
+        ("int", (None, "-7")),
+        ("float", ("2.25", None)),
+        ("float", ("100", None)),
+        ("time", ("2024-01-02T00:00", "2024-01-02T12:00:00")),
+        ("date", (None, "2024-01-03")),
+    ],
+)
+def test_column_stats_marks_the_bins_in_the_range_as_the_data_table(
+    stats_reader: LargeTableReader,
+    stats_table: pl.DataFrame,
+    name: str,
+    bounds: tuple[str | None, str | None],
+) -> None:
+    """``in_filter`` of each bin is that of ``mark_histograms`` for the same range."""
+    config = TableConfig(
+        table_id="t",
+        key="int",
+        columns=tuple(ColumnConfig(column) for column in stats_table.columns),
+        url="/t",
+        histograms=True,
+    )
+    kind = "number" if name in {"int", "float"} else "datetime"
+    state = TableState(
+        ranges={name: tuple(None if text is None else parse_bound(text, kind) for text in bounds)}  # type: ignore[dict-item]
+    )
+    expected = mark_histograms(count_histograms(stats_table, config), state, stats_table.schema)[name]
+    assert isinstance(expected, Histogram)
+    view = View(filters=ViewFilters(ranges={name: bounds}))
+
+    response = stats_reader.column_stats(
+        ColumnStatsRequest(seq=9, column=_position(stats_table, name), view=view)
+    )
+
+    assert isinstance(response, ColumnStatsResponse)
+    assert response.histogram is not None
+    assert [item.in_filter for item in response.histogram.bins] == [
+        item.in_filter for item in expected.bins
+    ]
+    unmarked = _stats(stats_reader, _position(stats_table, name))
+    assert all(item.in_filter for item in unmarked.histogram.bins)  # type: ignore[union-attr]
+    assert [item.count for item in response.histogram.bins] == [
+        item.count for item in unmarked.histogram.bins  # type: ignore[union-attr]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "chosen", "kept"),
+    [
+        ("cat", ("v1", "v2"), ["v1", "v2"]),
+        ("enum", ("a",), ["a"]),
+        ("bool", ("false",), ["false"]),
+        ("cat", (), ["v0", "v1", "v2"]),
+    ],
+)
+def test_column_stats_marks_the_chosen_values(
+    stats_reader: LargeTableReader,
+    stats_table: pl.DataFrame,
+    name: str,
+    chosen: tuple[str, ...],
+    kept: list[str],
+) -> None:
+    """The values chosen are in the filter, or every value when none is chosen."""
+    view = View(filters=ViewFilters(equals={name: chosen}, text={"text": "x"}))
+
+    response = stats_reader.column_stats(
+        ColumnStatsRequest(seq=9, column=_position(stats_table, name), view=view)
+    )
+
+    assert isinstance(response, ColumnStatsResponse)
+    assert response.values is not None
+    assert [item.value for item in response.values if item.in_filter] == [
+        value for value in [item.value for item in response.values] if value in kept
+    ]
+    assert {item.value for item in response.values if item.in_filter} == set(kept)
+
+
+def test_column_stats_rejects_a_view_that_does_not_fit(
+    stats_reader: LargeTableReader, stats_table: pl.DataFrame
+) -> None:
+    """A filter of the wrong kind raises ValueError, as for a read."""
+    view = View(filters=ViewFilters(ranges={"text": ("a", None)}))
+
+    with pytest.raises(ValueError, match="does not fit"):
+        stats_reader.column_stats(ColumnStatsRequest(seq=1, column=0, view=view))

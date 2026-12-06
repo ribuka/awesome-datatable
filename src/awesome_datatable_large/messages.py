@@ -7,11 +7,17 @@ decides how they travel (HTTP, a pipe to a child process, and so on).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 _READ_KEYS = ("seq", "rows", "columns")
 _CANCEL_KEYS = ("seq",)
 _STATS_KEYS = ("seq", "column")
+# Keys a request may leave out.
+_VIEW_KEYS = ("view",)
+_VIEW_FIELDS = ("sort", "filters")
+_SORT_KEYS = ("column", "descending")
+_FILTER_KINDS = ("text", "equals", "ranges", "nulls")
+_NULL_FILTERS = ("is_null", "is_not_null")
 
 
 def _count(value: object, name: str) -> int:
@@ -70,7 +76,9 @@ def _range(value: object, name: str) -> tuple[int, int]:
     return start, stop
 
 
-def _fields(data: object, keys: tuple[str, ...], message: str) -> dict[str, object]:
+def _fields(
+    data: object, keys: tuple[str, ...], message: str, optional: tuple[str, ...] = ()
+) -> dict[str, object]:
     """Return a JSON object that must have exactly the given keys.
 
     Parameters
@@ -81,6 +89,8 @@ def _fields(data: object, keys: tuple[str, ...], message: str) -> dict[str, obje
         Keys the message has.
     message : str
         Name of the message, for the error message.
+    optional : tuple[str, ...]
+        Keys the message may have or leave out.
 
     Returns
     -------
@@ -97,10 +107,405 @@ def _fields(data: object, keys: tuple[str, ...], message: str) -> dict[str, obje
     missing = [key for key in keys if key not in data]
     if missing:
         raise ValueError(f"{message} lacks {', '.join(missing)}")
-    unknown = sorted(str(key) for key in data if key not in keys)
+    unknown = sorted(str(key) for key in data if key not in keys and key not in optional)
     if unknown:
         raise ValueError(f"{message} has unknown keys {', '.join(unknown)}")
     return data
+
+
+def _object(value: object, name: str) -> dict[object, object]:
+    """Return a field that must be a JSON object.
+
+    Parameters
+    ----------
+    value : object
+        Value of the field.
+    name : str
+        Name of the field, for the error message.
+
+    Returns
+    -------
+    dict[object, object]
+        ``value``.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not a ``dict``.
+    """
+    if not isinstance(value, dict):
+        raise ValueError(f"{name} must be an object, not {value!r}")  # noqa: TRY004
+    return value
+
+
+def _text(value: object, name: str) -> str:
+    """Return a field that must be a string.
+
+    Parameters
+    ----------
+    value : object
+        Value of the field.
+    name : str
+        Name of the field, for the error message.
+
+    Returns
+    -------
+    str
+        ``value``.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not a ``str``.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string, not {value!r}")  # noqa: TRY004
+    return value
+
+
+def _by_column(value: object, name: str) -> dict[str, object]:
+    """Return a field that must be a JSON object keyed by column names.
+
+    Parameters
+    ----------
+    value : object
+        Value of the field.
+    name : str
+        Name of the field, for the error message.
+
+    Returns
+    -------
+    dict[str, object]
+        ``value``; JSON object keys are always strings.
+    """
+    return {_text(key, f"{name} key"): item for key, item in _object(value, name).items()}
+
+
+def _bound(value: object, name: str) -> str | None:
+    """Return one bound of a range: its stripped text, or ``None`` when open.
+
+    Parameters
+    ----------
+    value : object
+        A string or ``None``.
+    name : str
+        Name of the field, for the error message.
+
+    Returns
+    -------
+    str or None
+        The text without surrounding whitespace, or ``None`` for ``None`` or
+        a blank text.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is neither a string nor ``None`` (a number is not one:
+        a JSON number loses the precision of integers above 2**53).
+    """
+    if value is None:
+        return None
+    stripped = _text(value, name).strip()
+    return stripped or None
+
+
+@dataclass(frozen=True)
+class ViewSort:
+    """The sort of a view: one column, ascending or descending.
+
+    Parameters
+    ----------
+    column : str
+        Name of the column to sort by.
+    descending : bool
+        Whether the largest value comes first. Missing values are last
+        either way, and rows with the same value keep their order.
+
+    Raises
+    ------
+    ValueError
+        If ``column`` is not a string or ``descending`` not a ``bool``.
+    """
+
+    column: str
+    descending: bool = False
+
+    def __post_init__(self) -> None:
+        """Check the fields."""
+        _text(self.column, "sort.column")
+        if not isinstance(self.descending, bool):
+            raise ValueError(f"sort.descending must be true or false, not {self.descending!r}")  # noqa: TRY004
+
+    @classmethod
+    def from_json(cls, data: object) -> ViewSort:
+        """Return the sort of a JSON object.
+
+        Parameters
+        ----------
+        data : object
+            ``{"column": "f00", "descending": true}``.
+
+        Returns
+        -------
+        ViewSort
+            The sort.
+
+        Raises
+        ------
+        ValueError
+            If ``data`` is not an object with exactly the keys ``column`` and
+            ``descending``, or a field has the wrong type.
+        """
+        fields = _fields(data, _SORT_KEYS, "sort")
+        return cls(column=_text(fields["column"], "sort.column"), descending=fields["descending"])  # type: ignore[arg-type]
+
+    def to_json(self) -> dict[str, object]:
+        """Return the sort as a JSON object.
+
+        Returns
+        -------
+        dict[str, object]
+            ``{"column": ..., "descending": ...}``.
+        """
+        return {"column": self.column, "descending": self.descending}
+
+
+@dataclass(frozen=True)
+class ViewFilters:
+    """The filters of a view, by column name, all of which a row must match.
+
+    Blank entries are left out: a blank search, no value, a range with both
+    bounds open, and the null filter ``""`` filter nothing. Texts are kept
+    without their surrounding whitespace.
+
+    Parameters
+    ----------
+    text : dict[str, str]
+        Searches of ``"text"`` and ``"choice"`` columns: words separated by
+        whitespace that a value must all contain, in any order and case.
+    equals : dict[str, tuple[str, ...]]
+        Values (as text) of ``"choice"`` columns, one of which a row must
+        have.
+    ranges : dict[str, tuple[str | None, str | None]]
+        Inclusive lower and upper bounds of ``"number"`` and ``"datetime"``
+        columns as text (``None`` leaves a side open), read by the reader
+        as the data table reads them.
+    nulls : dict[str, str]
+        ``"is_null"`` keeps only the missing values of the column and
+        ``"is_not_null"`` drops them.
+
+    Raises
+    ------
+    ValueError
+        If a null filter is neither ``"is_null"`` nor ``"is_not_null"``.
+    """
+
+    text: dict[str, str] = field(default_factory=dict)
+    equals: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    ranges: dict[str, tuple[str | None, str | None]] = field(default_factory=dict)
+    nulls: dict[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Drop the blank entries, strip the texts, and check the null filters."""
+        text = {name: value.strip() for name, value in self.text.items() if value.strip()}
+        equals = {
+            name: chosen
+            for name, values in self.equals.items()
+            if (chosen := tuple(dict.fromkeys(value.strip() for value in values if value.strip())))
+        }
+        ranges = {
+            name: bounds
+            for name, (lower, upper) in self.ranges.items()
+            if (bounds := (_bound(lower, f"ranges.{name}"), _bound(upper, f"ranges.{name}")))
+            != (None, None)
+        }
+        nulls = {name: value for name, value in self.nulls.items() if value != ""}
+        for name, value in nulls.items():
+            if value not in _NULL_FILTERS:
+                raise ValueError(
+                    f"nulls.{name} must be is_null, is_not_null, or empty, not {value!r}"
+                )
+        object.__setattr__(self, "text", text)
+        object.__setattr__(self, "equals", equals)
+        object.__setattr__(self, "ranges", ranges)
+        object.__setattr__(self, "nulls", nulls)
+
+    def __bool__(self) -> bool:
+        """Return whether any filter is set.
+
+        Returns
+        -------
+        bool
+            ``False`` when every entry was blank.
+        """
+        return bool(self.text or self.equals or self.ranges or self.nulls)
+
+    def columns(self) -> list[str]:
+        """Return the columns that some filter uses.
+
+        Returns
+        -------
+        list[str]
+            Names in the order of ``text``, ``equals``, ``ranges``, and
+            ``nulls``, each once.
+        """
+        names = [*self.text, *self.equals, *self.ranges, *self.nulls]
+        return list(dict.fromkeys(names))
+
+    @classmethod
+    def from_json(cls, data: object) -> ViewFilters:
+        """Return the filters of a JSON object.
+
+        Parameters
+        ----------
+        data : object
+            ``{"text": {"s00": "v1"}, "equals": {"b00": ["true"]},
+            "ranges": {"f01": ["0.5", null]}, "nulls": {"i00": "is_not_null"}}``;
+            every key may be left out.
+
+        Returns
+        -------
+        ViewFilters
+            The filters, without the blank entries.
+
+        Raises
+        ------
+        ValueError
+            If ``data`` is not an object, has another key, or an entry has
+            the wrong shape (a search or null filter that is not a string,
+            values that are not a list of strings, a range that is not two
+            strings or nulls) or an unknown null filter; the message names
+            the field.
+        """
+        fields = _fields(data, (), "filters", optional=_FILTER_KINDS)
+        text = {
+            name: _text(value, f"text.{name}")
+            for name, value in _by_column(fields.get("text", {}), "text").items()
+        }
+        equals = {}
+        for name, values in _by_column(fields.get("equals", {}), "equals").items():
+            if not isinstance(values, list):
+                raise ValueError(f"equals.{name} must be a list of strings, not {values!r}")  # noqa: TRY004
+            equals[name] = tuple(_text(value, f"equals.{name}") for value in values)
+        ranges = {}
+        for name, bounds in _by_column(fields.get("ranges", {}), "ranges").items():
+            if not isinstance(bounds, list) or len(bounds) != 2:
+                raise ValueError(f"ranges.{name} must be [lower, upper], not {bounds!r}")
+            ranges[name] = (
+                _bound(bounds[0], f"ranges.{name}"),
+                _bound(bounds[1], f"ranges.{name}"),
+            )
+        nulls = {
+            name: _text(value, f"nulls.{name}")
+            for name, value in _by_column(fields.get("nulls", {}), "nulls").items()
+        }
+        return cls(text=text, equals=equals, ranges=ranges, nulls=nulls)
+
+    def to_json(self) -> dict[str, object]:
+        """Return the filters as a JSON object, without the empty kinds.
+
+        Returns
+        -------
+        dict[str, object]
+            The kinds that have an entry, such as
+            ``{"ranges": {"f01": ["0.5", null]}}``; ``{}`` without a filter.
+        """
+        kinds: dict[str, object] = {
+            "text": dict(self.text),
+            "equals": {name: list(values) for name, values in self.equals.items()},
+            "ranges": {name: list(bounds) for name, bounds in self.ranges.items()},
+            "nulls": dict(self.nulls),
+        }
+        return {kind: entries for kind, entries in kinds.items() if entries}
+
+
+@dataclass(frozen=True)
+class View:
+    """The sort and filters that a read or a column summary is asked under.
+
+    Parameters
+    ----------
+    sort : ViewSort or None
+        The sort, or ``None`` for the order of the input.
+    filters : ViewFilters
+        The filters; empty for every row.
+
+    Notes
+    -----
+    The reader checks the columns: that they exist and that their kind takes
+    the sort and each filter (``ColumnInfo.filter``).
+    """
+
+    sort: ViewSort | None = None
+    filters: ViewFilters = field(default_factory=ViewFilters)
+
+    def __bool__(self) -> bool:
+        """Return whether the view sorts or filters.
+
+        Returns
+        -------
+        bool
+            ``False`` for the rows of the input in their order.
+        """
+        return self.sort is not None or bool(self.filters)
+
+    @classmethod
+    def from_json(cls, data: object) -> View:
+        """Return the view of a JSON object.
+
+        Parameters
+        ----------
+        data : object
+            ``{"sort": {"column": "f00", "descending": true} | null,
+            "filters": {...}}``; both keys may be left out.
+
+        Returns
+        -------
+        View
+            The view.
+
+        Raises
+        ------
+        ValueError
+            If ``data`` is not an object, has another key, or its sort or
+            filters are invalid; the message names the field.
+        """
+        fields = _fields(data, (), "view", optional=_VIEW_FIELDS)
+        sort = fields.get("sort")
+        return cls(
+            sort=None if sort is None else ViewSort.from_json(sort),
+            filters=ViewFilters.from_json(fields.get("filters", {})),
+        )
+
+    def to_json(self) -> dict[str, object]:
+        """Return the view as a JSON object.
+
+        Returns
+        -------
+        dict[str, object]
+            ``{"sort": {...} | None, "filters": {...}}``, the filters without
+            the empty kinds.
+        """
+        return {
+            "sort": None if self.sort is None else self.sort.to_json(),
+            "filters": self.filters.to_json(),
+        }
+
+
+def _view(fields: dict[str, object]) -> View:
+    """Return the view of a request's fields.
+
+    Parameters
+    ----------
+    fields : dict[str, object]
+        Fields of the request's JSON object.
+
+    Returns
+    -------
+    View
+        ``View.from_json`` of ``view``, or an empty view without it.
+    """
+    return View.from_json(fields["view"]) if "view" in fields else View()
 
 
 @dataclass(frozen=True)
@@ -115,10 +520,16 @@ class ColumnInfo:
         Short name of the column type, as the data table shows it under the
         column name (``awesome_datatable``'s ``dtype_label``), such as
         ``i64``, ``f64``, ``str``, or ``datetime[μs]``.
+    filter : str or None
+        Kind of the column's filter, from its type: ``"choice"``
+        (categorical, enum, and boolean), ``"text"`` (string), ``"number"``,
+        or ``"datetime"`` (date and datetime); ``None`` for a column that
+        can neither be filtered nor sorted.
     """
 
     name: str
     type: str
+    filter: str | None = None
 
     def to_json(self) -> dict[str, object]:
         """Return the column as a JSON object.
@@ -126,9 +537,9 @@ class ColumnInfo:
         Returns
         -------
         dict[str, object]
-            ``{"name": ..., "type": ...}``.
+            ``{"name": ..., "type": ..., "filter": ...}``.
         """
-        return {"name": self.name, "type": self.type}
+        return {"name": self.name, "type": self.type, "filter": self.filter}
 
 
 @dataclass(frozen=True)
@@ -185,6 +596,9 @@ class ReadRequest:
         Rows ``[start, stop)``, by their position in the input.
     columns : tuple[int, int]
         Columns ``[start, stop)``, by their position in the input.
+    view : View
+        Sort and filters; ``rows`` are positions in the sorted and filtered
+        rows. Empty (the default) for the rows of the input in their order.
 
     Raises
     ------
@@ -196,6 +610,7 @@ class ReadRequest:
     seq: int
     rows: tuple[int, int]
     columns: tuple[int, int]
+    view: View = field(default_factory=View)
 
     def __post_init__(self) -> None:
         """Check the fields and store the ranges as tuples."""
@@ -210,7 +625,8 @@ class ReadRequest:
         Parameters
         ----------
         data : object
-            ``{"seq": 12, "rows": [1000, 1100], "columns": [20, 70]}``.
+            ``{"seq": 12, "rows": [1000, 1100], "columns": [20, 70]}``, and
+            optionally ``"view": {"sort": ..., "filters": ...}``.
 
         Returns
         -------
@@ -221,14 +637,15 @@ class ReadRequest:
         ------
         ValueError
             If ``data`` is not an object with exactly the keys ``seq``,
-            ``rows``, and ``columns``, or a field is invalid; the message
-            names the field.
+            ``rows``, and ``columns`` (and optionally ``view``), or a field
+            is invalid; the message names the field.
         """
-        fields = _fields(data, _READ_KEYS, "read request")
+        fields = _fields(data, _READ_KEYS, "read request", optional=_VIEW_KEYS)
         return cls(
             seq=_count(fields["seq"], "seq"),
             rows=_range(fields["rows"], "rows"),
             columns=_range(fields["columns"], "columns"),
+            view=_view(fields),
         )
 
 
@@ -241,18 +658,21 @@ class ReadResponse:
     seq : int
         ``seq`` of the request.
     total_rows : int
-        Rows of the table.
+        Rows of the view: of the table, or those the filters keep.
     total_columns : int
         Columns of the table.
     rows : tuple[int, int]
-        Rows ``[start, stop)`` read: the request's, cut at the end of the
-        table.
+        Rows ``[start, stop)`` read, as positions in the view: the
+        request's, cut at the end of the view.
     columns : tuple[ColumnInfo, ...]
         Columns read: the request's, cut at the end of the table.
     cells : list[list[str | None]]
         Cells by column: ``cells[j][i]`` is row ``rows[0] + i`` of
         ``columns[j]``, as the data table shows it (``awesome_datatable``'s
         ``format_value``), or ``None`` for a missing value.
+    row_numbers : list[int]
+        Position in the input (from 0) of each row read; without a sort or
+        filter, ``list(range(*rows))``.
     """
 
     seq: int
@@ -261,6 +681,7 @@ class ReadResponse:
     rows: tuple[int, int]
     columns: tuple[ColumnInfo, ...]
     cells: list[list[str | None]]
+    row_numbers: list[int]
 
     def to_json(self) -> dict[str, object]:
         """Return the response as a JSON object.
@@ -269,7 +690,7 @@ class ReadResponse:
         -------
         dict[str, object]
             ``{"seq", "total_rows", "total_columns", "rows", "columns",
-            "cells"}``.
+            "cells", "row_numbers"}``.
         """
         return {
             "seq": self.seq,
@@ -278,6 +699,7 @@ class ReadResponse:
             "rows": list(self.rows),
             "columns": [column.to_json() for column in self.columns],
             "cells": self.cells,
+            "row_numbers": self.row_numbers,
         }
 
 
@@ -361,6 +783,9 @@ class ColumnStatsRequest:
         Not negative.
     column : int
         Column, by its position in the input. Not negative.
+    view : View
+        Sort and filters in use; the summary is still over every row, and
+        the filters only mark the bins and values they keep (``in_filter``).
 
     Raises
     ------
@@ -370,6 +795,7 @@ class ColumnStatsRequest:
 
     seq: int
     column: int
+    view: View = field(default_factory=View)
 
     def __post_init__(self) -> None:
         """Check the fields."""
@@ -383,7 +809,8 @@ class ColumnStatsRequest:
         Parameters
         ----------
         data : object
-            ``{"seq": 31, "column": 20}``.
+            ``{"seq": 31, "column": 20}``, and optionally ``"view"`` as in
+            ``ReadRequest``.
 
         Returns
         -------
@@ -394,13 +821,14 @@ class ColumnStatsRequest:
         ------
         ValueError
             If ``data`` is not an object with exactly the keys ``seq`` and
-            ``column``, or a field is not a non-negative integer; the message
-            names the field.
+            ``column`` (and optionally ``view``), or a field is invalid; the
+            message names the field.
         """
-        fields = _fields(data, _STATS_KEYS, "column stats request")
+        fields = _fields(data, _STATS_KEYS, "column stats request", optional=_VIEW_KEYS)
         return cls(
             seq=_count(fields["seq"], "seq"),
             column=_count(fields["column"], "column"),
+            view=_view(fields),
         )
 
 
@@ -416,7 +844,8 @@ class StatsBin:
     count : int
         Rows whose value is in the bin.
     in_filter : bool
-        Whether the bin is in the filter in use (always ``True`` for now).
+        Whether the bin overlaps the range filter of the request's view
+        (every bin without one), as the htmx table marks it.
     """
 
     lower: str
@@ -487,7 +916,8 @@ class StatsValue:
     count : int
         Rows with the value.
     in_filter : bool
-        Whether the value is in the filter in use (always ``True`` for now).
+        Whether the value is among the values chosen in the request's view
+        (every value when none is chosen), as the htmx table marks it.
     """
 
     value: str

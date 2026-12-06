@@ -44,7 +44,8 @@
   - 2-3 で足したもの：`assets.py`（`STATIC_DIR = Path(__file__).parent / "static"`。polars を使わない）と `static/large_table.js`・`static/large_table.css`。`__init__.py` は `STATIC_DIR` も再 export する。
   - 2-4 で足したもの：`static/column_index.js`（列の索引。`large_table.js` を import しない）。CSS は `static/large_table.css` に足した。
   - 2-5 で足したもの：`messages.py` に `ColumnStatsRequest`・`ColumnStatsResponse`・`StatsHistogram`・`StatsBin`・`StatsValue`、`reader.py` に `LargeTableReader.column_stats` と `MAX_VALUES`（「列ごとの集計（2-5）」）。
-  - `__all__` は `STATIC_DIR`・`CancelRequest`・`CancelledResponse`・`ColumnInfo`・`ColumnStatsRequest`・`ColumnStatsResponse`・`ReadRequest`・`ReadResponse`・`StatsBin`・`StatsHistogram`・`StatsValue`・`TableInfo`（`STATIC_DIR` は 2-3、`ColumnStats*`・`Stats*` は 2-5 で足した）。`LargeTableReader` は `from awesome_datatable_large.reader import LargeTableReader` で明示して import する。
+  - 2-6 で足したもの：`messages.py` に `View`・`ViewSort`・`ViewFilters`・`ColumnInfo.filter`・`ReadResponse.row_numbers`、`reader.py` に並べ替えとフィルタのキャッシュと行番号での読み出し（`filter_kind`・`runs`・`LargeTableReader.table_state`・`LargeTableReader.cache_path`。「並べ替えとフィルタのキャッシュ」）。`reader.py` は 1 つのファイルのままにした（[auto]。`reader/` のサブパッケージにすると、`tests/test_large_imports.py` が禁じる 2 段の相対 import（`..messages`）が要る）。
+  - `__all__` は `STATIC_DIR`・`CancelRequest`・`CancelledResponse`・`ColumnInfo`・`ColumnStatsRequest`・`ColumnStatsResponse`・`ReadRequest`・`ReadResponse`・`StatsBin`・`StatsHistogram`・`StatsValue`・`TableInfo`・`View`・`ViewFilters`・`ViewSort`（`STATIC_DIR` は 2-3、`ColumnStats*`・`Stats*` は 2-5、`View*` は 2-6 で足した）。`LargeTableReader` は `from awesome_datatable_large.reader import LargeTableReader` で明示して import する。
   - 検査は `tests/test_large_imports.py`：AST で、パッケージ全体が標準ライブラリ・polars・Jinja2・`awesome_datatable` だけを import し、`reader.py`（と `reader/` の下）以外は polars と `awesome_datatable` を import しないことを調べ、別のプロセスで `import awesome_datatable_large` の後に `polars` と `awesome_datatable` が `sys.modules` に無いことを確かめる。
   - wheel の `packages` に `src/awesome_datatable_large` を足した（2-2）。
 - 実装の順：
@@ -313,6 +314,7 @@ JSON で受ける。部品が dataclass との変換を持つ。
 - どの列も、全行数 `rows`（`TableInfo.total_rows`。読み直さない）と欠損値の数 `nulls`。
 - [auto] 集計の対象の行は、フィルタに関係なく全行。フィルタの印（`in_filter`）は 2-6 で付け、2-5 ではどの本も値も `in_filter: true`。
   - 理由：今の表の `count_histograms` と `mark_histograms` の分け方と同じ。結果をフィルタごとに求め直さずに済む。
+  - 2-6 で印を付けた（「並べ替えとフィルタのキャッシュ」の「2-6 で決めたこと」の「集計の印」）。
 - [auto] 値ごとの件数は、多い順に最大 1,000 個と残りの合計。
   - 理由：2-6 の値を選ぶフィルタがこの一覧を使う。今の表の `TopValues` は 5 個だけで足りない。1,000 個を越える値の列では値を選ぶフィルタに出ない値が残るが、受け入れ、検索のフィルタで絞れる（2-6）。
   - メニューの棒は今の表と同じく多い順の 5 個（`TOP_VALUES`）だけ描き、6 個目以降と `others` の件数の合計を `<n> others` で出す。
@@ -465,6 +467,52 @@ JSON で受ける。部品が dataclass との変換を持つ。
 - 代案 B・C も基準を満たした（B は作成が 1.8 秒で A より速い）が、選び方の 1 は A が基準を満たせば A に決める。C は `f00` でファイルが A の 2.2 倍になる。
 - 推奨の理由に書いた「ストリーミングで書くのでピークメモリが小さい」は、1 億行では B との差が 0.06GiB で、差として表れなかった（ピークの多くは並べ替えそのものによる）。
 - 文字列の列（`s00`）ではピークメモリが 3.5GiB 前後になり、4GiB に近い（記録だけで判定には使っていない）。
+
+**2-6 で決めたこと**
+
+前提（ユーザー判断、または上で決定済み）：共有するのはフィルタ・検索の意味で `awesome_datatable` のものを使う。キャッシュはアプリが渡す `cache_dir` の下だけに書き、ディレクトリごと消すのはアプリ。部品は取り消しの入口だけを持ち、止まらない重い処理はアプリが子プロセスを kill する。`reader` 以外は polars と `awesome_datatable` を import しない。
+
+- 状態の JSON（[auto]）：`ReadRequest` と `ColumnStatsRequest` に省略できるフィールド `view` を足した（`messages.py` の `View`・`ViewSort`・`ViewFilters`。`__all__` にも足した）。
+
+  ```json
+  {"sort": {"column": "f00", "descending": true},
+   "filters": {"text": {"s00": "v1"}, "equals": {"b00": ["true"]},
+               "ranges": {"f01": ["0.5", null], "t00": [null, "2025-01-01T00:00"]},
+               "nulls": {"i00": "is_not_null"}}}
+  ```
+
+  - `view`・`sort`（`null` も可）・`filters`・その各項目は省略できる。省略は並べ替えもフィルタも無し（2-2 の読み出しと同じ）。列は名前で指す。境界は文字列か `null`。理由：JS の数値は 2⁵³ を超える整数の精度を失う。今の表のクエリのパラメータも文字列。
+  - 空の項目は除く（空の検索、値の無い `equals`、両端が空の範囲、`nulls` の `""`）。文字列は前後の空白を除く（`equals` の値は重複も除く）。今の表の `parse_state` と同じ扱い。`nulls` の `""` は「Any」で、ほかの値（`is_null`・`is_not_null` 以外）は `ValueError`。
+  - `messages.py` は形だけを検査し（知らないキー、型の違い、`nulls` の値）、列の存在と種類は `reader` が検査する（`LargeTableReader.table_state`）。どちらも `ValueError`。
+- 列の種類（[auto]）：`ColumnInfo.filter` を足し、`TableInfo` と `ReadResponse` の列の JSON に `"filter"` が付く。型で決める（`reader.filter_kind`）：`has_top_values` の型（Categorical・Enum・Boolean）は `"choice"`、`String` は `"text"`、`dtype.is_numeric()` は `"number"`、`Date`・`Datetime` は `"datetime"`、ほかは `null`。使えるフィルタは今の表の `FILTER_PREFIXES` と同じ組み合わせ（`text` は text・choice、`equals` は choice、`ranges` は number・datetime、`nulls` は `null` 以外の全部）。並べ替えられるのは `filter` が `null` でない列。
+  - 理由：列の設定はスキーマから自動という決定に合わせる。1 億行の文字列の列は値の一覧が大きくなりうるので `text` にする。最悪の場合、種類の少ない文字列の列でも値を選ぶフィルタが無い。受け入れ、語の検索で絞れる。
+- 意味（[auto]）：`reader` は `TableState(text=..., equals=..., ranges=..., nulls=...)` を作り（境界は列の種類で `parse_bound(text, "number" | "datetime")`）、`filter_condition(state, [], schema)` で条件式にする。表全体の検索は対象外（`searched` は空）。並べ替えは今の表の `sort_frame` と同じく、欠損値は最後・安定・`descending` で逆順。絶対値と複数の列は無し。
+- キャッシュのファイル名（[auto]）：`<cache_dir>/<SHA-256 の 16 進>.parquet`。ハッシュの入力は `{"format": 1, "source": ..., "sort": ..., "filters": ...}` を `json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=False)` で UTF-8 にしたもの。`source` はファイルの一覧なら `[[絶対パス, 大きさ, st_mtime_ns], ...]`（一覧の順。`os.path.abspath`。要求のたびに `os.stat` で読む）、`LazyFrame` なら `cache_key`。`sort` と `filters` は `View.to_json()`（`filters` は空の項目と空の種類を除いたもの）。理由：同じ条件が同じ名前になり、`format` で中身の形を変えたときに古いファイルを使わない。
+- 中身：使う列（並べ替えの列とフィルタの列）だけを選び、`with_row_index(<行番号>)`、フィルタ、並べ替え（`maintain_order=True`・`nulls_last=True`）の後に行番号だけを `UInt32`（行数が 2³² 以上なら `UInt64`）にして `sink_parquet(..., compression="zstd")` で書く（決定 A）。行番号の列の名前は `__row__`、使う列の名前とぶつかれば前に `_` を足していく。
+- 書き方（[auto]）：同じディレクトリの `<16 進>.<乱数 16 桁>.tmp` に書き、書き終えたら `os.replace` で本当の名前にする。本当の名前のファイルがあれば作らずに使う（別の `reader` からでも）。同じ名前を 2 つの要求が同時に作るときは、キーごとの `threading.Lock` で 1 つだけが作り、もう一方は待ってから同じファイルを使う。理由：途中で止まったファイルや、同時に作った 2 つのファイルを使わない。
+- 取り消し（[auto]）：キャッシュ作りは `sink_parquet(..., lazy=True)` を `collect(background=True)` で動かし、ほかの読み出しと同じく `cancel(seq)` で `InProcessQuery.cancel()` を呼んで、すぐ `CancelledResponse` を返す。一時のファイルは、止まるのを待つ daemon のスレッドが polars の終わりの後に消す。錠を待っている要求も、取り消されるとすぐ待つのをやめる。1 つの要求が動かすクエリ（キャッシュ作り、行数、行番号、行の区間）はすべて `_Running.queries` に入れ、`cancel` は全部を止める。
+- 部品はキャッシュのファイルを消さない（[auto]）。キーに更新時刻と大きさが入るので、古いファイルは使われないだけ。最悪の場合、条件を変えるたびに 1 億行で 300MB ほどのファイルが増える。アプリが終了時などにディレクトリごと消す。
+- 読み出し：`view` に並べ替えもフィルタも無い読み出しは 2-2 のまま。あるときは、キャッシュ（無ければ作る）の行数を `total_rows` にし、`pl.scan_parquet(<キャッシュ>).slice(start, n)` で `rows` の範囲の行番号を読み、その行番号の行を元のデータから M3 で読む（ユーザー判断。「計測の結果」の「並べ替えた順の読み出し（2-6）」）：行番号を並べ、1,024 行（`SLICE_GAP`）未満しか離れていない行番号を 1 つの区間にまとめ、区間ごとの `lazy.select(<列>).slice(start, n)` を `collect(background=True)` で同時に動かし、要らない行を行番号で落として要求の順に並べ直す。
+- 応答（[auto]）：`total_rows` は状態の行数、`rows` は状態の中の位置。`row_numbers`（返した各行の元の位置。0 始まり）を足した。`view` が無い読み出しでは `list(range(*rows))`。理由：並べ替えた表でも元のデータのどの行かが分かる。2-3 の「行番号の列は入力の行の位置」と同じ意味を保つ。
+- 集計の印（[auto]）：`column_stats` は `view` を検査し、持っている集計（全行のまま。求め直さない）に印を付けて返す。集計の保持に今の表の形（`Histogram`・`TopValues`）も持ち、今の表の `mark_histograms` に `TableState`（`ranges` と `equals`）を渡して `in_filter` を決める。
+
+## 並べ替えとフィルタの画面（2-6）
+
+`static/large_table.js`・`large_table.css` に足した。
+
+- 列のメニュー（2-5）に足す。`filter` が `null` の列には足さない。
+  - 並べ替え：`Sort ascending`・`Sort descending`・`Clear sort` のボタン（`aria-pressed` で今の並べ替えを示し、`Clear sort` はその列で並べ替えているときだけ押せる）。押すとすぐ効く。並べ替えは 1 列だけ。
+  - フィルタ（`form`）：`text`・`choice` は語の検索の欄（`type="search"`、`aria-label="Search <列名>"`）。`choice` はさらに、集計の `values` の値ごとの件数つきのチェックボックス（検索の欄の語で絞って出す。語の分け方は列の索引と同じく Python の `str.split()` の空白）。`number` は `Min`・`Max` の文字の欄（`inputmode="decimal"`）、`datetime` は `type="datetime-local"`（`step="1"`）。どれにも欠損値のフィルタ（`Any`・`Only null`・`No null` のラジオボタン。値は空・`is_null`・`is_not_null`）。
+  - [auto] `Apply`（`submit`。Enter でも）で効かせ、`Clear filter` でその列のフィルタを外して効かせる（`Clear sort` と見分けるため、名前に filter を付ける）。`Apply` までは下書き（列ごと）で、メニューを閉じても残す。理由：今の表のメニューと同じ操作。メニューは `Apply` の後も開いたままにし、新しい状態の集計を出す。
+- 見出し：並べ替えた列は列名の後に向きの印（インラインの SVG の上向き・下向きの三角）と `aria-sort`。フィルタのある列は見出しに `dt-large-filtered` を付け、列名を `--dt-accent` の色にする。
+- 左上の角：フィルタがあるときは `<状態の行数> of <全行数> rows`、無ければ `<全行数> rows`。角は応答の届いた状態で数える（新しい状態の最初の応答までは前の状態の数）。
+- 行番号の列は `row_numbers`（元の行の位置）を出す（届いていない行は空）。
+- 状態が変わったら（[auto]）：一番上・今の横の位置のまま、持っている範囲を捨てて、新しい `seq` で `view` を付けて読み直す（送っている途中の要求は止めて取り消しを送る）。新しい状態の行数は最初の応答で分かるので、最初の要求は前の状態の行数で切り詰めない。開いているメニューの集計も新しい `view` で取り直す（集計の保持は列と `filters` の組ごと）。並べ替えもフィルタも無いときの要求には `view` を付けない（2-2 と同じ要求）。
+- [auto] 状態が変わった後の最初の応答が `SLOW_VIEW_MS = 300` ms 以内に来なければ、`.dt-large-status` に `Sorting…`（並べ替えがある）か `Filtering…` と `Cancel` のボタンを出す（`dt-large-status-busy`）。`Cancel` で `fetch` を止めて取り消しを送り、状態・行数・一番上の行を前に戻して読み直す。理由：1 億行の並べ替えは数秒かかるので、待っていることと止める入口を見せる。続けて状態を変えたときの「前」は、最後に応答の届いた状態。
+- [auto] 応答が 400 のとき（不正な状態）は、`Failed to apply the sort or filter.` を出し（次に状態を変えるまで残す）、状態を前に戻す。`console.error` も出す。
+- 状態のある間の先読みは R0（`VIEW_READ_AHEAD_ROWS = 0`・`VIEW_READ_AHEAD_COLUMNS = 0`。見えている範囲だけを読む。ユーザー判断。「並べ替えた順の読み出し（2-6）」）。並べ替えもフィルタも無いときは R3 のまま。
+- 読み出しの応答に `row_numbers` が無ければ、`cells` が無いときと同じく誤りにする（2-3 の E2E の route で作る応答にも `row_numbers` を足した）。理由：開発中で後方互換は要らない（AGENTS.md）。
+- 検査：`tests/e2e/test_large_sort_filter.py`（縦長 1,000,000 行）。`Sort descending` で一番上が最大値・行番号がその元の位置・下向きの印、`kind` の値を 1 つ選んで `Apply` で角が `<件数> of 1000000 rows`・列名の計算した色が `--dt-accent` と同じ・`Clear filter` で元に戻る、下書きが閉じても残る、`/large/read` を保留すると `Sorting…` と `Cancel` が出て `Cancel` で取り消しが送られ前に戻る、400 で `Failed to apply the sort or filter.` が出て前に戻る。保留した route は `held_routes` に、400 のコンソールのエラーは `expected_console_errors` に入れる。デモ（`tests/e2e/large_demo_app.py`）の `/large/read` は `read` の `ValueError` も 400 にした。
 
 ## 今の表と共有する部分
 
@@ -768,11 +816,28 @@ uv run -m benchmarks.large_table.summarize_view_reads   # 下の表と選び方�
 - 選び方の 2：R0 で (a) と (b) の p95 の大きいほうが一番小さいのは M3（(a) の > 1 秒）で、1 秒を超える。
 - 選び方の 3 に当たる：実装に進まず、まとめ役に聞いて止まる。`uv run -m benchmarks.large_table.summarize_view_reads` は `chosen: None None (rule 3: ...)` を出し、終了コード 2 で終わる。
 
+**決定**（ユーザー判断。選び方の 3 でまとめ役に聞き、ユーザーが案 A を選んだ）
+
+- 並べ替え (a) の読み出しの p95 の閾値を、1 秒から約 1.2 秒に緩める（(a) M3 R0 の p95 が 3 回とも 1.2 秒以下、で確かめる）。フィルタ (b) は M3 がすでに 300ms の基準を満たしている。
+- 行番号で行を読む方法は M3（1,024 行未満しか離れていない行番号を 1 つの区間にまとめ、区間ごとの `collect(background=True)` を同時に動かす）。状態のある間の先読みは R0（先読みなし。見えている範囲だけを読む）。
+- 確かめ：(a) M3 R0 の p95 は、1 回目の種 1 が 1,124.5ms、200 回すべて読んだ再計測の 3 回が 1,185.3ms・1,168.8ms・1,164.1ms で、どれも 1.2 秒以下。最大は 1,300.7ms。
+- 最悪の場合：並べ替えた表では、スクロールで新しい範囲を読むたびに約 1〜1.3 秒待つ（読んでいる間は前の範囲を出し、表に `aria-busy` が付く）。フィルタだけの表は並べ替えの無い表と同じくらい速い。
+- `summarize_view_reads` の選び方（1〜3）は Issue のとおりのままにした（閾値の 1 秒は変えない）。緩めた閾値はユーザー判断で、スクリプトの判定は選び方の 3 のまま。
+
 **気づいたこと**
 
 - (a) の遅さは、散らばった 1 行ごとに、その行を含む列のページを読み解くことによる。1 行 × 50 列の `slice` は 1 回 40〜60ms で、R0 の 100 行は 100 個の行グループにまたがる（1 億行は 382 個の行グループ）。M3 は 12 スレッドでこれを同時に動かして約 1 秒で、CPU を使い切っている。M1 は 50 列の全行を読むので 11〜12 秒（ピークメモリ約 12GiB）。M2 の `collect_all` は区間を同時に動かさず、M1 と同じくらいかかった。
 - (b) は行番号が昇順で近いので、M3 では 100 行が 1〜2 個の区間になり、1-1 の範囲の読み出し（R3 の p95 95.9ms）と同じくらい速い。並べ替えの無いフィルタだけなら基準を満たす。
 - 先読みを増やすと (a) は行の数に比例して遅くなる（R1 の 300 行で 3 秒前後）。
+
+### 並べ替えの最初の応答（2-6）
+
+記録だけで、判定には使わない（Issue #42 の計画の 9）。
+
+- 測り方：`tall.parquet` で、E2E のデモと同じ `LargeTableReader([<ファイル>], cache_dir=...)` の `read` に、`ReadRequest(seq=1, rows=(0, 100), columns=(0, 50), view=View(sort=ViewSort("f00")))` を渡した時間（キャッシュ作りと、行番号で 100 行 × 50 列を読む時間を含む）。毎回 `cache_dir` を空にしてから、1 回ずつ別のプロセスで 3 回。ピークメモリは uv のランチャーを含むプロセスツリー。
+- 環境：「並べ替えた順の読み出し（2-6）」と同じマシン。2026-12-07（日本時間 6:51）。始める前の CPU の使用率 9%、ディスク 1%。
+- 結果：中央値 3.16 秒（2.72〜3.34 秒）。ピークメモリは最大 2.91GiB。キャッシュは約 372MB（371,911,302〜371,913,953 バイト）。
+- 同じプロセスで続けて別の位置（500 万行目からの 100 行 × 50 列）を読んだ時間は 0.84〜1.37 秒（キャッシュを作った後の読み出し。上の (a) M3 R0 と同じくらい）。
 
 ### ゲート①の判定
 

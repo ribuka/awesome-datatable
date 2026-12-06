@@ -40,11 +40,29 @@
  * Each column header has a button that opens the column's menu, a popover
  * (one open at a time) showing the column's summary over every row: rows,
  * missing values, and a histogram or the most frequent values. The page
- * asks statsUrl for a column's summary the first time its menu opens and
- * keeps it for the table's life; closing the menu before the summary
- * arrives aborts the fetch and posts its seq to cancelUrl. Reads and
- * summaries take their seq from one sequence, so a cancel names one
- * request.
+ * asks statsUrl for a column's summary the first time its menu opens with
+ * the filters in use and keeps it for the table's life (one per column and
+ * filters); closing the menu before the summary arrives aborts the fetch
+ * and posts its seq to cancelUrl. Reads and summaries take their seq from
+ * one sequence, so a cancel names one request.
+ *
+ * The menu of a column that can be filtered (its "filter" in the table
+ * information is not null) also sorts the table by the column and filters
+ * it: the sort buttons apply at once, the filter is a draft (kept when the
+ * menu closes) until Apply, and Clear filter removes the column's filter. The
+ * state goes with each read and summary as "view" (docs/spec.md, "並べ替え
+ * とフィルタ（2-6）"):
+ *
+ *   {"sort": {"column": "f00", "descending": true} | null,
+ *    "filters": {"text": {"s00": "v1"}, "equals": {"b00": ["true"]},
+ *                "ranges": {"f01": ["0.5", null]}, "nulls": {"i00": "is_null"}}}
+ *
+ * and the read's answer adds "row_numbers", the input position of each row,
+ * which the row number column shows. A change of the state reads again from
+ * the top; when its first answer takes over SLOW_VIEW_MS, the status line
+ * shows "Sorting…" or "Filtering…" and a Cancel button, which aborts the
+ * read, posts its cancel, and puts the state back. A 400 answer (a state
+ * the server rejects) puts the state back too.
  */
 
 // Largest height or width of the spacer, in pixels. A table larger than
@@ -55,6 +73,13 @@ const MAX_SCROLL_PX = 8_000_000;
 // (R3 in docs/spec.md).
 const READ_AHEAD_ROWS = 1000;
 const READ_AHEAD_COLUMNS = 50;
+// No read-ahead (R0) while the table is sorted or filtered, when the rows are
+// read by their row numbers (docs/spec.md, "並べ替えた順の読み出し（2-6）").
+const VIEW_READ_AHEAD_ROWS = 0;
+const VIEW_READ_AHEAD_COLUMNS = 0;
+// How long the first answer after a change of the sort or filters may take
+// before the status line shows that it is on its way, with a Cancel button.
+const SLOW_VIEW_MS = 300;
 // How long scrollToColumn(position, { highlight: true }) marks the header.
 const JUMP_HIGHLIGHT_MS = 1500;
 // Most frequent values drawn as bars in a column menu (TOP_VALUES of the
@@ -70,7 +95,32 @@ const MENU_ICON =
   '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">' +
   '<path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" ' +
   'stroke-linecap="round" stroke-linejoin="round"/></svg>';
+// Up and down triangles: the mark of the column the table is sorted by.
+const SORT_ICONS = {
+  ascending:
+    '<svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true" focusable="false">' +
+    '<path d="M8 3l5 8H3z" fill="currentColor"/></svg>',
+  descending:
+    '<svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true" focusable="false">' +
+    '<path d="M8 13l5-8H3z" fill="currentColor"/></svg>',
+};
+// Choices of a column's null filter: [value, label].
+const NULL_CHOICES = [
+  ["", "Any"],
+  ["is_null", "Only null"],
+  ["is_not_null", "No null"],
+];
+// The filters of each kind of column (the "filter" of the table information).
+const FILTER_USES = {
+  text: ["text", "choice"],
+  equals: ["choice"],
+  ranges: ["number", "datetime"],
+};
 const SVG_NS = "http://www.w3.org/2000/svg";
+// The characters Python's str.split() separates words at, as in
+// column_index.js: the words of a choice filter's search narrow its values
+// as the server's search does.
+const PYTHON_WHITESPACE = /[\t\n\v\f\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 const LOG_PREFIX = "awesome-datatable-large:";
@@ -381,6 +431,74 @@ function topValuesElement(name, values, others) {
 }
 
 /**
+ * Return a state with no sort and no filter.
+ *
+ * @returns {{sort: null, filters: {text: object, equals: object, ranges: object, nulls: object}}}
+ */
+function emptyView() {
+  return { sort: null, filters: { text: {}, equals: {}, ranges: {}, nulls: {} } };
+}
+
+/**
+ * Return whether a state has any filter.
+ *
+ * @param {{filters: object}} view State.
+ * @returns {boolean} Whether a column has a search, values, bounds, or a null filter.
+ */
+function hasFilters(view) {
+  return Object.values(view.filters).some((entries) => Object.keys(entries).length > 0);
+}
+
+/**
+ * Return whether a state sorts or filters.
+ *
+ * @param {{sort: object | null, filters: object}} view State.
+ * @returns {boolean} Whether reads need the state.
+ */
+function isActive(view) {
+  return view.sort !== null || hasFilters(view);
+}
+
+/**
+ * Return the JSON value of a state: the sort, and the kinds of filters that
+ * have entries.
+ *
+ * @param {{sort: object | null, filters: object}} view State.
+ * @returns {{sort: object | null, filters: object}} The "view" of a request.
+ */
+function viewJson(view) {
+  const filters = {};
+  for (const [kind, entries] of Object.entries(view.filters)) {
+    if (Object.keys(entries).length > 0) {
+      filters[kind] = entries;
+    }
+  }
+  return { sort: view.sort, filters };
+}
+
+/**
+ * Return the names of the columns that a state filters.
+ *
+ * @param {{filters: object}} view State.
+ * @returns {Set<string>} Column names.
+ */
+function filteredNames(view) {
+  return new Set(Object.values(view.filters).flatMap((entries) => Object.keys(entries)));
+}
+
+/**
+ * Return the words of a search, as the server splits them: the htmx table's
+ * `search_terms` (words separated by Python's whitespace, in lowercase,
+ * without repeats), as column_index.js splits them.
+ *
+ * @param {string} text Search.
+ * @returns {string[]} Lower-case words.
+ */
+function searchWords(text) {
+  return [...new Set(text.toLowerCase().split(PYTHON_WHITESPACE).filter((word) => word !== ""))];
+}
+
+/**
  * Return whether a JSON value is a column summary.
  *
  * @param {unknown} data JSON value of a response.
@@ -489,16 +607,47 @@ export function mountLargeTable(root, options) {
   let menuColumn = null;
   let menuAnchor = null;
   let pressedOpen = null;
-  // Column summaries received, by column position, kept for the table's life.
+  // Column summaries received, by statsKey (column and filters), kept for
+  // the table's life.
   const stats = new Map();
-  // The summary on its way: {seq, column, controller}; and the column whose
+  // The summary on its way: {seq, column, key, controller}; and the key whose
   // summary failed to load (shown until its menu asks again).
   let statsInflight = null;
   let statsFailed = null;
+  // The sort and filters in use, and those of the rows held (the corner
+  // counts the rows of the held state until a new state answers).
+  let viewState = emptyView();
+  let shownState = viewState;
+  // A change of the state waiting for its first answer: the state, rows, and
+  // first row in view to go back to, and the timer of the slow message.
+  let change = null;
+  // Filter drafts by column position, kept when the menu closes, until Apply
+  // or Clear: {text, equals: Set, lower, upper, nulls}.
+  const drafts = new Map();
+  // What the status line shows: "" (nothing), "table", "rows", "view" (a
+  // rejected state), or "slow" (a change on its way).
+  let statusKind = "";
 
-  /** Show a message in the status line, or clear it with "". */
-  function showStatus(text) {
-    setText(status, text);
+  /**
+   * Show a message in the status line, or clear it with "".
+   *
+   * @param {string} text Message.
+   * @param {string} [kind] What it is about (see statusKind).
+   * @param {HTMLElement} [action] A button shown after the message.
+   */
+  function showStatus(text, kind = "", action = null) {
+    statusKind = text === "" ? "" : kind;
+    status.classList.toggle("dt-large-status-busy", statusKind === "slow");
+    if (action === null) {
+      if (status.childElementCount > 0) {
+        status.replaceChildren();
+      }
+      setText(status, text);
+    } else {
+      const message = element("span", "dt-large-status-text");
+      message.textContent = text;
+      status.replaceChildren(message, " ", action);
+    }
   }
 
   /** Mark the root busy while a read is on its way. */
@@ -585,6 +734,28 @@ export function mountLargeTable(root, options) {
   }
 
   /**
+   * Return the input position of a row of the state, as the row number
+   * column shows it, or "" while it has not arrived.
+   *
+   * @param {number} row Position in the sorted and filtered rows.
+   * @returns {string} The row number.
+   */
+  function rowNumberText(row) {
+    if (held !== null && row >= held.rows[0] && row < held.rows[1]) {
+      return String(held.rowNumbers[row - held.rows[0]]);
+    }
+    return shownState === viewState && !isActive(viewState) ? String(row) : "";
+  }
+
+  /** Write the rows of the state, and of the table when it is filtered, in the corner. */
+  function drawCorner() {
+    const total = info.total_rows;
+    const text = hasFilters(shownState) ? `${rowsAxis.count} of ${total}` : String(total);
+    setText(cornerCount, text);
+    corner.title = `${text} rows`;
+  }
+
+  /**
    * Return the text of a cell held, `null` for a missing value, or
    * `undefined` when the cell is not held.
    */
@@ -628,20 +799,30 @@ export function mountLargeTable(root, options) {
           "aria-expanded": "false",
         });
         button.innerHTML = MENU_ICON;
-        line.append(name, button);
+        const sort = element("span", "dt-large-sort-icon");
+        line.append(name, sort, button);
         const type = element("span", "dt-large-type");
         cell.append(line, " ", type);
         head.append(cell);
-        return { element: cell, name, type, button };
+        return { element: cell, name, sort, type, button, direction: "" };
       },
       (item) => item.element.remove(),
     );
+    const filtered = filteredNames(viewState);
     headCells.forEach((item, k) => {
       const column = info.columns[c0 + k];
+      const direction =
+        viewState.sort?.column === column.name ? (viewState.sort.descending ? "descending" : "ascending") : "";
       item.element.style.left = left(k);
       setAttribute(item.element, "aria-colindex", String(c0 + k + 2));
       setAttribute(item.element, "title", column.name);
+      setAttribute(item.element, "aria-sort", direction === "" ? null : direction);
       item.element.classList.toggle("dt-large-jump", c0 + k === jumpColumn);
+      item.element.classList.toggle("dt-large-filtered", filtered.has(column.name));
+      if (item.direction !== direction) {
+        item.direction = direction;
+        item.sort.innerHTML = direction === "" ? "" : SORT_ICONS[direction];
+      }
       setText(item.name, column.name);
       setText(item.type, column.type);
       item.button.dataset.column = String(c0 + k);
@@ -666,7 +847,7 @@ export function mountLargeTable(root, options) {
       const row = r0 + i;
       item.element.style.transform = `translateY(${rowsAxis.lead + i * rowsAxis.size - rowOffset}px)`;
       setAttribute(item.element, "aria-rowindex", String(row + 2));
-      setText(item.index, String(row));
+      setText(item.index, rowNumberText(row));
       fit(
         item.cells,
         columnCount,
@@ -695,8 +876,14 @@ export function mountLargeTable(root, options) {
    * @param {{rows: number[], columns: number[]}} view Range in view.
    */
   function read(view) {
-    if (view.rows[0] >= view.rows[1] || view.columns[0] >= view.columns[1]) {
+    // A new state reads its first rows even when the rows of the last one
+    // were none: the number of its rows comes with its first answer.
+    const stale = shownState !== viewState;
+    if (view.columns[0] >= view.columns[1] || (view.rows[0] >= view.rows[1] && !stale)) {
       return;
+    }
+    if (view.rows[0] >= view.rows[1]) {
+      view = { rows: [0, rowsAxis.fullyVisible()], columns: view.columns };
     }
     if (covers(held, view) || covers(inflight, view)) {
       return;
@@ -704,27 +891,39 @@ export function mountLargeTable(root, options) {
     if (inflight !== null) {
       stopInflight();
     }
+    const active = isActive(viewState);
+    const aheadRows = active ? VIEW_READ_AHEAD_ROWS : READ_AHEAD_ROWS;
+    const aheadColumns = active ? VIEW_READ_AHEAD_COLUMNS : READ_AHEAD_COLUMNS;
+    // The rows of a new state are not known yet; the server cuts the range.
+    const lastRow = stale ? view.rows[1] + aheadRows : Math.min(rowsAxis.count, view.rows[1] + aheadRows);
     lastReadSeq = ++lastSeq;
     const request = {
       seq: lastReadSeq,
-      rows: [Math.max(0, view.rows[0] - READ_AHEAD_ROWS), Math.min(rowsAxis.count, view.rows[1] + READ_AHEAD_ROWS)],
+      rows: [Math.max(0, view.rows[0] - aheadRows), lastRow],
       columns: [
-        Math.max(0, view.columns[0] - READ_AHEAD_COLUMNS),
-        Math.min(columnsAxis.count, view.columns[1] + READ_AHEAD_COLUMNS),
+        Math.max(0, view.columns[0] - aheadColumns),
+        Math.min(columnsAxis.count, view.columns[1] + aheadColumns),
       ],
+      state: viewState,
       controller: new AbortController(),
     };
     inflight = request;
     setBusy();
+    const body = { seq: request.seq, rows: request.rows, columns: request.columns };
+    if (active) {
+      body.view = viewJson(viewState);
+    }
     fetch(readUrl, {
       method: "POST",
       headers: JSON_HEADERS,
-      body: JSON.stringify({ seq: request.seq, rows: request.rows, columns: request.columns }),
+      body: JSON.stringify(body),
       signal: request.controller.signal,
     })
       .then((response) => {
         if (!response.ok) {
-          throw new Error(`${readUrl} answered ${response.status} ${response.statusText}`);
+          const error = new Error(`${readUrl} answered ${response.status} ${response.statusText}`);
+          error.status = response.status;
+          throw error;
         }
         return response.json();
       })
@@ -749,17 +948,51 @@ export function mountLargeTable(root, options) {
     if (data.cancelled === true) {
       return;
     }
-    if (!Array.isArray(data.rows) || !Array.isArray(data.columns) || !Array.isArray(data.cells)) {
+    if (
+      !Array.isArray(data.rows) ||
+      !Array.isArray(data.columns) ||
+      !Array.isArray(data.cells) ||
+      !Array.isArray(data.row_numbers)
+    ) {
       throw new Error(`${readUrl} answered no cells`);
     }
     const start = request.columns[0];
-    held = { rows: data.rows, columns: [start, start + data.columns.length], cells: data.cells };
-    showStatus("");
+    held = {
+      rows: data.rows,
+      columns: [start, start + data.columns.length],
+      cells: data.cells,
+      rowNumbers: data.row_numbers,
+    };
+    shownState = request.state;
+    if (Number.isInteger(data.total_rows) && data.total_rows !== rowsAxis.count) {
+      setRowCount(data.total_rows);
+    }
+    drawCorner();
+    if (change !== null) {
+      clearTimeout(change.timer);
+      change = null;
+    }
+    if (statusKind === "rows" || statusKind === "slow") {
+      showStatus("");
+    }
     schedule();
   }
 
   /**
+   * Set the rows of the state: the size of the spacer and the ARIA count.
+   *
+   * @param {number} count Rows.
+   */
+  function setRowCount(count) {
+    rowsAxis.count = count;
+    grid.setAttribute("aria-rowcount", String(count + 1));
+    measure();
+  }
+
+  /**
    * Report a read that failed, unless it was aborted or is not the latest.
+   * A 400 answer is a state the server rejects: it goes back to the state
+   * before the change.
    *
    * @param {{seq: number}} request The read.
    * @param {Error} error Why it failed.
@@ -772,8 +1005,98 @@ export function mountLargeTable(root, options) {
     if (destroyed || error?.name === "AbortError" || request.seq !== lastReadSeq) {
       return;
     }
+    if (error?.status === 400 && isActive(request.state)) {
+      console.error(LOG_PREFIX, "failed to apply the sort or filter", error);
+      if (change !== null) {
+        goBack();
+      }
+      showStatus("Failed to apply the sort or filter.", "view");
+      return;
+    }
     console.error(LOG_PREFIX, "failed to load rows", error);
-    showStatus("Failed to load rows.");
+    showStatus("Failed to load rows.", "rows");
+  }
+
+  /**
+   * Apply a new sort and filters: read the table again from the top, at the
+   * same column, with a new seq (aborting and cancelling the read on its
+   * way), and ask again for the summary of the open menu.
+   *
+   * @param {{sort: object | null, filters: object}} next The new state.
+   */
+  function applyView(next) {
+    if (info === null || destroyed || JSON.stringify(viewJson(next)) === JSON.stringify(viewJson(viewState))) {
+      return;
+    }
+    const previous = change?.previous ?? {
+      state: shownState,
+      rows: rowsAxis.count,
+      first: rowsAxis.locate(scroll.scrollTop).first,
+    };
+    if (change !== null) {
+      clearTimeout(change.timer);
+    }
+    change = { previous, timer: setTimeout(showSlow, SLOW_VIEW_MS) };
+    if (statusKind !== "table") {
+      showStatus("");
+    }
+    showState(next, 0);
+    refreshMenu();
+  }
+
+  /**
+   * Show a state from a row: drop the rows held, stop the read on its way,
+   * and read again.
+   *
+   * @param {{sort: object | null, filters: object}} next The state.
+   * @param {number} first Row to show at the top.
+   */
+  function showState(next, first) {
+    viewState = next;
+    if (inflight !== null) {
+      stopInflight();
+    }
+    held = null;
+    if (needsMeasure) {
+      measure();
+    }
+    rowsAxis.scrollTo(scroll, first);
+    updateNow();
+  }
+
+  /** Tell that the first answer of a change is on its way, with a Cancel button. */
+  function showSlow() {
+    if (change === null || destroyed) {
+      return;
+    }
+    const button = element("button", "dt-large-status-cancel", { type: "button" });
+    button.textContent = "Cancel";
+    button.addEventListener("click", cancelChange);
+    showStatus(viewState.sort !== null ? "Sorting…" : "Filtering…", "slow", button);
+  }
+
+  /** Put the state before a change back, with its rows and the row at the top. */
+  function goBack() {
+    const { previous } = change;
+    clearTimeout(change.timer);
+    change = null;
+    setRowCount(previous.rows);
+    shownState = previous.state;
+    drawCorner();
+    showState(previous.state, previous.first);
+    refreshMenu();
+  }
+
+  /** Stop the change on its way: abort its read, post its cancel, and go back. */
+  function cancelChange() {
+    if (change === null) {
+      return;
+    }
+    if (inflight !== null) {
+      stopInflight();
+    }
+    showStatus("");
+    goBack();
   }
 
   /** Post a cancel of a read or a column summary without waiting for its answer. */
@@ -838,7 +1161,287 @@ export function mountLargeTable(root, options) {
     placeMenu();
   }
 
-  /** Fill the menu with its column's name, type, and summary (or its state). */
+  /**
+   * Return the key of a column's summary under the filters in use: the
+   * summary marks the bins and values that the filters keep.
+   *
+   * @param {number} column Column position.
+   * @returns {string} The key of `stats`.
+   */
+  function statsKey(column) {
+    return `${column} ${JSON.stringify(viewJson(viewState).filters)}`;
+  }
+
+  /**
+   * Return a column's filter draft, made from the filter in use the first
+   * time it is asked for.
+   *
+   * @param {number} column Column position.
+   * @returns {{text: string, equals: Set<string>, lower: string, upper: string, nulls: string}}
+   */
+  function draftOf(column) {
+    let draft = drafts.get(column);
+    if (draft === undefined) {
+      const { name } = info.columns[column];
+      const { text, equals, ranges, nulls } = viewState.filters;
+      draft = {
+        text: text[name] ?? "",
+        equals: new Set(equals[name] ?? []),
+        lower: ranges[name]?.[0] ?? "",
+        upper: ranges[name]?.[1] ?? "",
+        nulls: nulls[name] ?? "",
+      };
+      drafts.set(column, draft);
+    }
+    return draft;
+  }
+
+  /**
+   * Return the state with a column's filters replaced.
+   *
+   * @param {number} column Column position.
+   * @param {{text: string, equals: Set<string>, lower: string, upper: string, nulls: string} | null} draft
+   *   The column's new filter, or null to remove it.
+   * @returns {{sort: object | null, filters: object}} The new state.
+   */
+  function withFilter(column, draft) {
+    const { name, filter } = info.columns[column];
+    const filters = {};
+    for (const [kind, entries] of Object.entries(viewState.filters)) {
+      filters[kind] = { ...entries };
+      delete filters[kind][name];
+    }
+    if (draft !== null) {
+      const text = draft.text.trim();
+      if (FILTER_USES.text.includes(filter) && text !== "") {
+        filters.text[name] = text;
+      }
+      if (FILTER_USES.equals.includes(filter) && draft.equals.size > 0) {
+        filters.equals[name] = [...draft.equals];
+      }
+      const lower = draft.lower.trim();
+      const upper = draft.upper.trim();
+      if (FILTER_USES.ranges.includes(filter) && (lower !== "" || upper !== "")) {
+        filters.ranges[name] = [lower === "" ? null : lower, upper === "" ? null : upper];
+      }
+      if (draft.nulls !== "") {
+        filters.nulls[name] = draft.nulls;
+      }
+    }
+    return { sort: viewState.sort, filters };
+  }
+
+  /**
+   * Return the sort buttons of a column's menu.
+   *
+   * @param {{name: string}} column The column.
+   * @returns {HTMLElement} The `.dt-large-menu-sort` section.
+   */
+  function sortSection(column) {
+    const section = element("div", "dt-large-menu-section dt-large-menu-sort");
+    const sorted = viewState.sort?.column === column.name;
+    const choices = [
+      ["Sort ascending", { column: column.name, descending: false }, sorted && !viewState.sort.descending],
+      ["Sort descending", { column: column.name, descending: true }, sorted && viewState.sort.descending],
+      ["Clear sort", null, false],
+    ];
+    for (const [label, sort, pressed] of choices) {
+      const button = element("button", "dt-large-menu-item", { type: "button" });
+      button.textContent = label;
+      if (sort === null) {
+        button.disabled = !sorted;
+      } else {
+        setAttribute(button, "aria-pressed", String(pressed));
+      }
+      button.addEventListener("click", () => applyView({ sort, filters: viewState.filters }));
+      section.append(button);
+    }
+    return section;
+  }
+
+  /**
+   * Return a labelled input of a column's filter.
+   *
+   * @param {string} labelText Visible label.
+   * @param {Record<string, string>} attributes Attributes of the input.
+   * @param {string} value Its value.
+   * @param {(value: string) => void} onInput Keep the value in the draft.
+   * @returns {HTMLElement} The `.dt-large-filter-field` label.
+   */
+  function field(labelText, attributes, value, onInput) {
+    const label = element("label", "dt-large-filter-field");
+    const text = element("span", "dt-large-filter-label");
+    text.textContent = labelText;
+    const input = element("input", "dt-large-filter-input", attributes);
+    input.value = value;
+    input.addEventListener("input", () => onInput(input.value));
+    label.append(text, input);
+    return label;
+  }
+
+  /**
+   * Fill the checkboxes of a choice filter: the values of the column's
+   * summary with their rows, narrowed by the words of its search.
+   *
+   * @param {HTMLElement} list The `.dt-large-choices` list.
+   * @param {number} column Column position.
+   */
+  function renderChoices(list, column) {
+    const summary = stats.get(statsKey(column));
+    const draft = draftOf(column);
+    const words = searchWords(draft.text);
+    const values = (summary?.values ?? []).filter((item) =>
+      words.every((word) => item.value.toLowerCase().includes(word)),
+    );
+    const items = values.map((item) => {
+      const line = element("li", "dt-large-choice");
+      const label = element("label", "dt-large-choice-label");
+      const box = element("input", "dt-large-choice-box", { type: "checkbox", value: item.value });
+      box.checked = draft.equals.has(item.value);
+      box.addEventListener("change", () => {
+        if (box.checked) {
+          draft.equals.add(item.value);
+        } else {
+          draft.equals.delete(item.value);
+        }
+      });
+      const text = element("span", "dt-large-choice-value");
+      text.textContent = item.value;
+      const count = element("span", "dt-large-count");
+      count.textContent = String(item.count);
+      label.append(box, " ", text, " ", count);
+      line.append(label);
+      return line;
+    });
+    list.replaceChildren(...items);
+  }
+
+  /**
+   * Return the filter of a column's menu: the inputs of its kind, the null
+   * filter, and Apply and Clear filter.
+   *
+   * @param {number} position Column position.
+   * @param {{name: string, filter: string}} column The column.
+   * @returns {HTMLElement} The `.dt-large-filter` form.
+   */
+  function filterSection(position, column) {
+    const draft = draftOf(position);
+    const form = element("form", "dt-large-menu-section dt-large-filter", { "aria-label": `Filter ${column.name}` });
+    if (FILTER_USES.text.includes(column.filter)) {
+      let list = null;
+      form.append(
+        field("Search", { type: "search", "aria-label": `Search ${column.name}`, autocomplete: "off" }, draft.text, (value) => {
+          draft.text = value;
+          if (list !== null) {
+            renderChoices(list, position);
+          }
+        }),
+      );
+      if (column.filter === "choice") {
+        list = element("ul", "dt-large-choices", { "aria-label": `Values of ${column.name}` });
+        renderChoices(list, position);
+        form.append(list);
+      }
+    }
+    if (FILTER_USES.ranges.includes(column.filter)) {
+      const attributes =
+        column.filter === "number"
+          ? { type: "text", inputmode: "decimal", autocomplete: "off" }
+          : { type: "datetime-local", step: "1" };
+      form.append(
+        field("Min", { ...attributes, "aria-label": `Minimum of ${column.name}` }, draft.lower, (value) => {
+          draft.lower = value;
+        }),
+        field("Max", { ...attributes, "aria-label": `Maximum of ${column.name}` }, draft.upper, (value) => {
+          draft.upper = value;
+        }),
+      );
+    }
+    const nulls = element("fieldset", "dt-large-filter-nulls");
+    const legend = element("legend", "dt-large-filter-label");
+    legend.textContent = "Null";
+    nulls.append(legend);
+    for (const [value, labelText] of NULL_CHOICES) {
+      const label = element("label", "dt-large-filter-null");
+      const radio = element("input", "", { type: "radio", name: `${menuId}-nulls`, value });
+      radio.checked = draft.nulls === value;
+      radio.addEventListener("change", () => {
+        if (radio.checked) {
+          draft.nulls = value;
+        }
+      });
+      label.append(radio, " ", labelText);
+      nulls.append(label);
+    }
+    const buttons = element("div", "dt-large-filter-buttons");
+    const apply = element("button", "dt-large-filter-apply", { type: "submit" });
+    apply.textContent = "Apply";
+    const clear = element("button", "dt-large-filter-clear", { type: "button" });
+    clear.textContent = "Clear filter";
+    clear.addEventListener("click", () => {
+      drafts.delete(position);
+      applyView(withFilter(position, null));
+      renderMenu();
+    });
+    buttons.append(apply, clear);
+    form.append(nulls, buttons);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      applyView(withFilter(position, draft));
+    });
+    return form;
+  }
+
+  /**
+   * Fill the summary part of the menu with its column's summary under the
+   * filters in use (or its state), and the values of a choice filter.
+   */
+  function renderStats() {
+    if (menuColumn === null || info === null) {
+      return;
+    }
+    const column = info.columns[menuColumn];
+    const body = menu.querySelector(".dt-large-stats");
+    if (body === null) {
+      return;
+    }
+    const key = statsKey(menuColumn);
+    const summary = stats.get(key);
+    const parts = [];
+    if (summary !== undefined) {
+      const counts = element("div", "dt-large-stats-counts");
+      const rows = element("span", "dt-large-stats-rows");
+      rows.textContent = `${summary.rows} rows`;
+      const nulls = element("span", "dt-large-stats-nulls");
+      nulls.textContent = `${summary.nulls} null`;
+      counts.append(rows, " ", nulls);
+      parts.push(counts);
+      if (summary.histogram !== null) {
+        parts.push(histogramElement(column.name, summary.histogram));
+      } else if (summary.values !== null && (summary.values.length > 0 || summary.others > 0)) {
+        parts.push(topValuesElement(column.name, summary.values, summary.others));
+      }
+    } else if (statsFailed === key) {
+      const failed = element("div", "dt-large-stats-error", { role: "alert" });
+      failed.textContent = "Failed to load the column summary.";
+      parts.push(failed);
+    } else {
+      const loading = element("div", "dt-large-stats-loading", { role: "status" });
+      loading.textContent = "Loading…";
+      parts.push(loading);
+    }
+    body.replaceChildren(...parts);
+    const list = menu.querySelector(".dt-large-choices");
+    if (list !== null) {
+      renderChoices(list, menuColumn);
+    }
+    placeMenu();
+  }
+
+  /**
+   * Fill the menu with its column's name and type, its sort and filter (a
+   * column whose filter is null has neither), and its summary.
+   */
   function renderMenu() {
     if (menuColumn === null || info === null) {
       return;
@@ -851,32 +1454,27 @@ export function mountLargeTable(root, options) {
     const type = element("span", "dt-large-type");
     type.textContent = column.type;
     title.append(name, " ", type);
-    const body = element("div", "dt-large-menu-section dt-large-stats");
-    const summary = stats.get(menuColumn);
-    if (summary !== undefined) {
-      const counts = element("div", "dt-large-stats-counts");
-      const rows = element("span", "dt-large-stats-rows");
-      rows.textContent = `${summary.rows} rows`;
-      const nulls = element("span", "dt-large-stats-nulls");
-      nulls.textContent = `${summary.nulls} null`;
-      counts.append(rows, " ", nulls);
-      body.append(counts);
-      if (summary.histogram !== null) {
-        body.append(histogramElement(column.name, summary.histogram));
-      } else if (summary.values !== null && (summary.values.length > 0 || summary.others > 0)) {
-        body.append(topValuesElement(column.name, summary.values, summary.others));
-      }
-    } else if (statsFailed === menuColumn) {
-      const failed = element("div", "dt-large-stats-error", { role: "alert" });
-      failed.textContent = "Failed to load the column summary.";
-      body.append(failed);
-    } else {
-      const loading = element("div", "dt-large-stats-loading", { role: "status" });
-      loading.textContent = "Loading…";
-      body.append(loading);
+    const sections = [title];
+    if (column.filter !== null && column.filter !== undefined) {
+      sections.push(sortSection(column), filterSection(menuColumn, column));
     }
-    menu.replaceChildren(title, body);
-    placeMenu();
+    sections.push(element("div", "dt-large-menu-section dt-large-stats"));
+    menu.replaceChildren(...sections);
+    renderStats();
+  }
+
+  /**
+   * Draw the open menu again for a new state and ask for its column's
+   * summary under the new filters unless it is held.
+   */
+  function refreshMenu() {
+    if (menuColumn === null || !menu.matches(":popover-open")) {
+      return;
+    }
+    renderMenu();
+    if (!stats.has(statsKey(menuColumn))) {
+      requestStats(menuColumn);
+    }
   }
 
   /** Mark the button of the column whose menu is open as expanded. */
@@ -899,32 +1497,36 @@ export function mountLargeTable(root, options) {
     }
     menuColumn = column;
     menuAnchor = button;
-    if (statsFailed === column) {
+    if (statsFailed === statsKey(column)) {
       statsFailed = null;
     }
     renderMenu();
     menu.showPopover();
     placeMenu();
     markExpanded();
-    if (!stats.has(column)) {
+    if (!stats.has(statsKey(column))) {
       requestStats(column);
     }
   }
 
   /**
-   * Ask for a column's summary.
+   * Ask for a column's summary under the filters in use.
    *
    * @param {number} column Column position.
    */
   function requestStats(column) {
     stopStats();
     lastStatsSeq = ++lastSeq;
-    const request = { seq: lastStatsSeq, column, controller: new AbortController() };
+    const request = { seq: lastStatsSeq, column, key: statsKey(column), controller: new AbortController() };
     statsInflight = request;
+    const body = { seq: request.seq, column };
+    if (isActive(viewState)) {
+      body.view = viewJson(viewState);
+    }
     fetch(statsUrl, {
       method: "POST",
       headers: JSON_HEADERS,
-      body: JSON.stringify({ seq: request.seq, column }),
+      body: JSON.stringify(body),
       signal: request.controller.signal,
     })
       .then((response) => {
@@ -941,7 +1543,7 @@ export function mountLargeTable(root, options) {
    * Keep the summary of the latest request and show it in its open menu;
    * drop a response of an older seq and a cancelled one.
    *
-   * @param {{seq: number, column: number}} request The request answered.
+   * @param {{seq: number, column: number, key: string}} request The request answered.
    * @param {object} data Its JSON response.
    */
   function receiveStats(request, data) {
@@ -957,9 +1559,9 @@ export function mountLargeTable(root, options) {
     if (!isColumnStats(data)) {
       throw new Error(`${statsUrl} answered no column summary`);
     }
-    stats.set(request.column, data);
-    if (menuColumn === request.column) {
-      renderMenu();
+    stats.set(request.key, data);
+    if (menuColumn === request.column && statsKey(menuColumn) === request.key) {
+      renderStats();
     }
   }
 
@@ -967,7 +1569,7 @@ export function mountLargeTable(root, options) {
    * Report a summary that failed in its menu, unless it was aborted or is
    * not the latest.
    *
-   * @param {{seq: number, column: number}} request The request.
+   * @param {{seq: number, column: number, key: string}} request The request.
    * @param {Error} error Why it failed.
    */
   function failStats(request, error) {
@@ -978,9 +1580,9 @@ export function mountLargeTable(root, options) {
       return;
     }
     console.error(LOG_PREFIX, "failed to load the column summary", error);
-    statsFailed = request.column;
-    if (menuColumn === request.column) {
-      renderMenu();
+    statsFailed = request.key;
+    if (menuColumn === request.column && statsKey(menuColumn) === request.key) {
+      renderStats();
     }
   }
 
@@ -1149,8 +1751,7 @@ export function mountLargeTable(root, options) {
       columnsAxis.count = data.columns.length;
       grid.setAttribute("aria-rowcount", String(data.total_rows + 1));
       grid.setAttribute("aria-colcount", String(data.columns.length + 1));
-      cornerCount.textContent = String(data.total_rows);
-      corner.title = `${data.total_rows} rows`;
+      drawCorner();
       measure();
       update();
       return data;
@@ -1160,7 +1761,7 @@ export function mountLargeTable(root, options) {
       return;
     }
     console.error(LOG_PREFIX, "failed to load the table", error);
-    showStatus("Failed to load the table.");
+    showStatus("Failed to load the table.", "table");
   });
 
   /**
@@ -1210,6 +1811,10 @@ export function mountLargeTable(root, options) {
       destroyed = true;
       infoController.abort();
       clearTimeout(jumpTimer);
+      if (change !== null) {
+        clearTimeout(change.timer);
+        change = null;
+      }
       if (frame !== 0) {
         cancelAnimationFrame(frame);
         frame = 0;

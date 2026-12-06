@@ -7,11 +7,15 @@ This is the only module of the package that imports polars and
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import os
+import secrets
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Literal
 
 import polars as pl
 from polars.lazyframe.in_process import InProcessQuery
@@ -19,11 +23,17 @@ from polars.lazyframe.in_process import InProcessQuery
 from awesome_datatable.counts import counts_by_value, value_counts
 from awesome_datatable.formatting import dtype_label, format_value
 from awesome_datatable.histograms import (
+    ColumnHistogram,
     Histogram,
+    TopValue,
+    TopValues,
     bin_kind,
     count_column_histograms,
     has_top_values,
+    mark_histograms,
 )
+from awesome_datatable.query import filter_condition
+from awesome_datatable.state import Bound, TableState, parse_bound
 
 from .messages import (
     CancelledResponse,
@@ -36,12 +46,31 @@ from .messages import (
     StatsHistogram,
     StatsValue,
     TableInfo,
+    View,
 )
 
 # Seconds between two looks at a running read or summary and its cancel mark.
 POLL_INTERVAL = 0.005
 # Most values of a categorical, enum, or boolean column in its summary.
 MAX_VALUES = 1000
+# Version of the form of the cache files, part of their key: a new form gets
+# new names instead of reading the files of the old one.
+CACHE_FORMAT = 1
+# Name of the row number column, and the prefix added while it collides with
+# a column used.
+ROW_NUMBER = "__row__"
+# Rows between two row numbers of a view that are still read as one slice of
+# the table (docs/spec.md, "並べ替えた順の読み出し（2-6）").
+SLICE_GAP = 1024
+
+# The filters each kind of column takes (``ColumnInfo.filter``), as the data
+# table's ``FILTER_PREFIXES``.
+_FILTER_USES: dict[str, tuple[str, ...]] = {
+    "text": ("text", "choice"),
+    "equals": ("choice",),
+    "ranges": ("number", "datetime"),
+    "nulls": ("text", "choice", "number", "datetime"),
+}
 
 
 @dataclass(eq=False)
@@ -50,14 +79,15 @@ class _Running:
 
     Parameters
     ----------
-    query : InProcessQuery or None
-        The polars query of a read, running in the background; ``None`` for
-        a column summary, whose counting goes on when it is cancelled.
+    queries : list[InProcessQuery]
+        The polars queries the request started, running in the background;
+        none for a column summary, whose counting goes on when it is
+        cancelled.
     cancelled : threading.Event
         Set when the request is cancelled.
     """
 
-    query: InProcessQuery | None
+    queries: list[InProcessQuery] = field(default_factory=list)
     cancelled: threading.Event = field(default_factory=threading.Event)
 
 
@@ -70,14 +100,93 @@ class _StatsJob:
     done : threading.Event
         Set when the counting has ended, with a result or an error.
     result : ColumnStatsResponse or None
-        The summary (its ``seq`` is 0; each request gets its own).
+        The summary (its ``seq`` is 0; each request gets its own), with
+        every bin and value in the filter.
+    counted : ColumnHistogram or None
+        The histogram or the values counted, as the data table keeps them,
+        which the filters of a request mark (``mark_histograms``).
     error : Exception or None
         What the counting raised.
     """
 
     done: threading.Event = field(default_factory=threading.Event)
     result: ColumnStatsResponse | None = None
+    counted: ColumnHistogram | None = None
     error: Exception | None = None
+
+
+def filter_kind(dtype: pl.DataType) -> str | None:
+    """Return the kind of filter a column type takes (``ColumnInfo.filter``).
+
+    Parameters
+    ----------
+    dtype : pl.DataType
+        Polars type of the column.
+
+    Returns
+    -------
+    str or None
+        ``"choice"`` for the types that show their values
+        (``has_top_values``: categorical, enum, and boolean), ``"text"`` for
+        ``pl.String``, ``"number"`` for a numeric type, ``"datetime"`` for
+        ``pl.Date`` and ``pl.Datetime``, and ``None`` for the others, which
+        can neither be filtered nor sorted.
+    """
+    if has_top_values(dtype):
+        return "choice"
+    if dtype == pl.String:
+        return "text"
+    if dtype.is_numeric():
+        return "number"
+    if isinstance(dtype, pl.Date | pl.Datetime):
+        return "datetime"
+    return None
+
+
+def runs(rows: Sequence[int], gap: int) -> list[tuple[int, int]]:
+    """Split ascending row numbers into the slices of the table to read.
+
+    Parameters
+    ----------
+    rows : Sequence[int]
+        Row numbers in ascending order.
+    gap : int
+        Rows two row numbers may be apart and still be read as one slice
+        (with the rows between them); 1 keeps only consecutive rows
+        together.
+
+    Returns
+    -------
+    list[tuple[int, int]]
+        ``(start, length)`` of each slice, in order.
+    """
+    slices: list[tuple[int, int]] = []
+    for row in rows:
+        if slices and row - (slices[-1][0] + slices[-1][1]) < gap:
+            start, _ = slices[-1]
+            slices[-1] = (start, row - start + 1)
+        else:
+            slices.append((row, 1))
+    return slices
+
+
+def _free_name(used: Sequence[str]) -> str:
+    """Return a name for the row numbers that no used column has.
+
+    Parameters
+    ----------
+    used : Sequence[str]
+        Names of the columns in the same frame.
+
+    Returns
+    -------
+    str
+        ``ROW_NUMBER``, with ``_`` added in front while it is taken.
+    """
+    name = ROW_NUMBER
+    while name in used:
+        name = f"_{name}"
+    return name
 
 
 def _cut(span: tuple[int, int], total: int) -> tuple[int, int]:
@@ -109,6 +218,21 @@ def _wait_for_end(query: InProcessQuery) -> None:
     # The read was given up, so its error has nobody to go to.
     with contextlib.suppress(Exception):
         query.fetch_blocking()
+
+
+def _remove_when_ended(query: InProcessQuery, path: Path) -> None:
+    """Wait for a query that writes a file to end, then remove the file.
+
+    Parameters
+    ----------
+    query : InProcessQuery
+        A cancelled query writing ``path``.
+    path : Path
+        The temporary file it writes.
+    """
+    _wait_for_end(query)
+    with contextlib.suppress(OSError):
+        path.unlink(missing_ok=True)
 
 
 def _keep_until_ended(query: InProcessQuery) -> None:
@@ -167,11 +291,16 @@ class LargeTableReader:
         table in their order (``pl.scan_parquet``, made once here).
     cache_dir : str or os.PathLike[str]
         Existing directory that the application gives for the caches of
-        sorts and filters. Nothing is written to it yet.
+        sorts and filters: the row numbers of each view, one Parquet file
+        per view. The reader writes only under it and never removes a cache;
+        the application removes the directory when it wants (for example
+        when it ends).
     cache_key : str or None
-        Key of the data of a lazy frame, for those caches. Required with a
-        lazy frame; a list of files has its key from the files themselves,
-        so it must be ``None`` then.
+        Key of the data of a lazy frame, part of the names of its caches:
+        give another key when the data changes. Required with a lazy frame;
+        a list of files has its key from the files themselves (their
+        absolute paths, sizes, and modification times), so it must be
+        ``None`` then.
 
     Raises
     ------
@@ -195,6 +324,7 @@ class LargeTableReader:
         cache_dir: str | os.PathLike[str],
         cache_key: str | None = None,
     ) -> None:
+        paths: list[str] | None = None
         if isinstance(source, pl.LazyFrame):
             if not cache_key:
                 raise ValueError("cache_key is required with a LazyFrame")
@@ -204,7 +334,8 @@ class LargeTableReader:
                 raise ValueError("source must name at least one Parquet file")
             if cache_key is not None:
                 raise ValueError("cache_key must be None with a list of files")
-            lazy = pl.scan_parquet([os.fspath(path) for path in source])
+            paths = [os.path.abspath(os.fspath(path)) for path in source]
+            lazy = pl.scan_parquet(paths)
         else:
             raise TypeError(
                 f"source must be a LazyFrame or a list of paths, not {type(source).__name__}"
@@ -214,22 +345,28 @@ class LargeTableReader:
             raise ValueError(f"cache_dir must be an existing directory: {directory}")
 
         self._lazy = lazy
+        self._paths = paths
         self._cache_dir = directory
         self._cache_key = cache_key
         schema = lazy.collect_schema()
         self._info = TableInfo(
             total_rows=lazy.select(pl.len()).collect().item(),
             columns=tuple(
-                ColumnInfo(name=name, type=dtype_label(dtype))
+                ColumnInfo(name=name, type=dtype_label(dtype), filter=filter_kind(dtype))
                 for name, dtype in schema.items()
             ),
         )
         self._schema = schema
+        self._kinds = {column.name: column.filter for column in self._info.columns}
         self._running: dict[int, _Running] = {}
         self._lock = threading.Lock()
         # Summaries by column position, counted or being counted.
         self._stats: dict[int, _StatsJob] = {}
         self._stats_lock = threading.Lock()
+        # One lock per cache file being made, so that one request makes it
+        # and the others for the same view wait for it.
+        self._cache_locks: dict[str, threading.Lock] = {}
+        self._cache_locks_lock = threading.Lock()
 
     @property
     def cache_dir(self) -> Path:
@@ -259,10 +396,110 @@ class LargeTableReader:
         Returns
         -------
         TableInfo
-            Rows and every column (name and type) of the table, read once
-            when the reader was made.
+            Rows and every column (name, type, and filter kind) of the
+            table, read once when the reader was made.
         """
         return self._info
+
+    def table_state(self, view: View) -> TableState:
+        """Check a view against the table and return its filters as the data table's.
+
+        Parameters
+        ----------
+        view : View
+            Sort and filters of a request.
+
+        Returns
+        -------
+        TableState
+            A state with the view's ``text``, ``equals``, ``ranges`` (bounds
+            read with ``parse_bound`` by the column's kind), and ``nulls``;
+            its other fields keep their defaults.
+
+        Raises
+        ------
+        ValueError
+            If the view names an unknown column, sorts by a column that
+            cannot be sorted (``ColumnInfo.filter`` is ``None``), uses a
+            filter that the column's kind does not take, or has a bound that
+            cannot be read.
+        """
+        if view.sort is not None:
+            name = view.sort.column
+            if name not in self._kinds:
+                raise ValueError(f"unknown sort column: {name!r}")
+            if self._kinds[name] is None:
+                raise ValueError(f"column {name!r} cannot be sorted")
+        filters = view.filters
+        for kind, entries in (
+            ("text", filters.text),
+            ("equals", filters.equals),
+            ("ranges", filters.ranges),
+            ("nulls", filters.nulls),
+        ):
+            for name in entries:
+                if name not in self._kinds:
+                    raise ValueError(f"unknown filter column in {kind}: {name!r}")
+                if self._kinds[name] not in _FILTER_USES[kind]:
+                    raise ValueError(
+                        f"filter {kind} does not fit column {name!r} of kind {self._kinds[name]}"
+                    )
+        ranges: dict[str, tuple[Bound, Bound]] = {}
+        for name, bounds in filters.ranges.items():
+            kind: Literal["number", "datetime"] = (
+                "datetime" if self._kinds[name] == "datetime" else "number"
+            )
+            parsed = []
+            for text in bounds:
+                try:
+                    parsed.append(None if text is None else parse_bound(text, kind))
+                except ValueError as error:
+                    raise ValueError(f"invalid bound for ranges.{name}: {text!r}") from error
+            ranges[name] = (parsed[0], parsed[1])
+        return TableState(
+            text=dict(filters.text),
+            equals=dict(filters.equals),
+            ranges=ranges,
+            nulls=dict(filters.nulls),  # type: ignore[arg-type]
+        )
+
+    def cache_path(self, view: View) -> Path:
+        """Return the file that holds, or will hold, the row numbers of a view.
+
+        Parameters
+        ----------
+        view : View
+            A view that sorts or filters.
+
+        Returns
+        -------
+        Path
+            ``<cache_dir>/<SHA-256 in hex>.parquet``: the hash of the JSON
+            ``{"format", "source", "sort", "filters"}`` (keys sorted, no
+            spaces, UTF-8), where ``source`` is ``[[absolute path, size,
+            st_mtime_ns], ...]`` of the files in their order, or the
+            ``cache_key`` of a lazy frame.
+
+        Raises
+        ------
+        OSError
+            If a file of the table cannot be read (``os.stat``).
+        """
+        source: object
+        if self._paths is None:
+            source = self._cache_key
+        else:
+            source = []
+            for path in self._paths:
+                stat = os.stat(path)
+                source.append([path, stat.st_size, stat.st_mtime_ns])
+        key = json.dumps(
+            {"format": CACHE_FORMAT, "source": source, **view.to_json()},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        return self._cache_dir / f"{hashlib.sha256(key.encode()).hexdigest()}.parquet"
 
     def read(self, request: ReadRequest) -> ReadResponse | CancelledResponse:
         """Read a range of rows by a range of columns.
@@ -270,87 +507,324 @@ class LargeTableReader:
         Parameters
         ----------
         request : ReadRequest
-            The ranges to read. Ranges past the end of the table are cut.
+            The ranges to read. Ranges past the end of the table (or of the
+            view) are cut. With a view that sorts or filters, its row
+            numbers are read from its cache, which is made first when it is
+            missing.
 
         Returns
         -------
         ReadResponse or CancelledResponse
             The cells, or ``CancelledResponse`` as soon as ``cancel`` is
-            called with ``request.seq`` while the read runs (without waiting
-            for polars to stop).
+            called with ``request.seq`` while the read (or the making of its
+            cache) runs, without waiting for polars to stop.
 
         Raises
         ------
+        ValueError
+            If the view does not fit the table (``table_state``).
         Exception
             What polars raises while reading (a file that cannot be read,
             and so on).
         """
+        state = self.table_state(request.view) if request.view else None
+        running = _Running()
+        with self._lock:
+            self._running[request.seq] = running
+        try:
+            response = self._read(request, state, running)
+        except Exception:
+            if self._settle(request.seq, running):
+                raise
+            return CancelledResponse(seq=request.seq)
+        if response is None or not self._settle(request.seq, running):
+            return CancelledResponse(seq=request.seq)
+        return response
+
+    def _read(
+        self, request: ReadRequest, state: TableState | None, running: _Running
+    ) -> ReadResponse | None:
+        """Read the cells of a request, or return ``None`` once it is cancelled.
+
+        Parameters
+        ----------
+        request : ReadRequest
+            The ranges and the view.
+        state : TableState or None
+            The view's filters, checked; ``None`` without a sort or filter.
+        running : _Running
+            The read, by which ``cancel`` stops its queries.
+
+        Returns
+        -------
+        ReadResponse or None
+            The cells, or ``None`` when the read was cancelled.
+        """
         info = self._info
-        rows = _cut(request.rows, info.total_rows)
         columns = info.columns[slice(*_cut(request.columns, info.total_columns))]
         names = [column.name for column in columns]
-        if rows[0] == rows[1] or not names:
-            cells: list[list[str | None]] = [[] for _ in names]
+        if state is None:
+            total = info.total_rows
+            rows = _cut(request.rows, total)
+            row_numbers = list(range(*rows))
+            if rows[0] == rows[1] or not names:
+                cells: list[list[str | None]] = [[] for _ in names]
+            else:
+                query = self._lazy.select(names).slice(rows[0], rows[1] - rows[0])
+                frames = self._wait(running, [query])
+                if frames is None:
+                    return None
+                cells = [_cell_texts(frames[0].get_column(name)) for name in names]
         else:
-            frame = self._collect(request.seq, names, rows)
-            if frame is None:
-                return CancelledResponse(seq=request.seq)
-            cells = [_cell_texts(frame.get_column(name)) for name in names]
+            path = self._cache(request.view, state, running)
+            if path is None:
+                return None
+            numbers = pl.scan_parquet(path)
+            counted = self._wait(running, [numbers.select(pl.len())])
+            if counted is None:
+                return None
+            total = counted[0].item()
+            rows = _cut(request.rows, total)
+            row_numbers = []
+            if rows[0] < rows[1]:
+                found = self._wait(running, [numbers.slice(rows[0], rows[1] - rows[0])])
+                if found is None:
+                    return None
+                row_numbers = found[0].to_series().to_list()
+            if not row_numbers or not names:
+                cells = [[] for _ in names]
+            else:
+                frame = self._read_rows(running, names, row_numbers)
+                if frame is None:
+                    return None
+                cells = [_cell_texts(frame.get_column(name)) for name in names]
         return ReadResponse(
             seq=request.seq,
-            total_rows=info.total_rows,
+            total_rows=total,
             total_columns=info.total_columns,
             rows=rows,
             columns=columns,
             cells=cells,
+            row_numbers=row_numbers,
         )
 
-    def _collect(
-        self, seq: int, names: list[str], rows: tuple[int, int]
+    def _read_rows(
+        self, running: _Running, names: list[str], row_numbers: list[int]
     ) -> pl.DataFrame | None:
-        """Collect the columns of a range of rows in the background.
+        """Read the rows of a view by their row numbers, in the view's order.
+
+        The row numbers are sorted and cut into slices of rows less than
+        ``SLICE_GAP`` apart (``runs``); each slice is read with
+        ``lazy.select(<columns>).slice(start, n)`` as a query of its own, all
+        at the same time, and the rows not asked for are dropped
+        (docs/spec.md, "並べ替えた順の読み出し（2-6）").
 
         Parameters
         ----------
-        seq : int
-            ``seq`` of the request, by which ``cancel`` finds the read.
+        running : _Running
+            The read, by which ``cancel`` stops its queries.
         names : list[str]
             Columns to read.
-        rows : tuple[int, int]
-            Rows ``[start, stop)`` to read, within the table.
+        row_numbers : list[int]
+            Rows to read, by their position in the input, in the view's
+            order (each at most once).
 
         Returns
         -------
         pl.DataFrame or None
-            The cells, or ``None`` when the read was cancelled.
+            The columns of the rows in the order of ``row_numbers``, or
+            ``None`` when the read was cancelled.
         """
-        query = (
+        row = _free_name(names)
+        ordered = sorted(row_numbers)
+        queries = [
             self._lazy.select(names)
-            .slice(rows[0], rows[1] - rows[0])
-            .collect(background=True)
+            .slice(start, length)
+            .with_row_index(row, offset=start)
+            .with_columns(pl.col(row).cast(pl.UInt64))
+            for start, length in runs(ordered, SLICE_GAP)
+        ]
+        frames = self._wait(running, queries)
+        if frames is None:
+            return None
+        wanted = pl.Series(row, row_numbers, dtype=pl.UInt64)
+        found = pl.concat(frames).filter(pl.col(row).is_in(wanted.implode()))
+        return (
+            wanted.to_frame()
+            .join(found, on=row, how="left", maintain_order="left")
+            .drop(row)
         )
-        running = _Running(query=query)
+
+    def _cache_lock(self, name: str) -> threading.Lock:
+        """Return the lock of a cache file, made the first time it is asked for.
+
+        Parameters
+        ----------
+        name : str
+            File name of the cache.
+
+        Returns
+        -------
+        threading.Lock
+            The same lock for the same name.
+        """
+        with self._cache_locks_lock:
+            return self._cache_locks.setdefault(name, threading.Lock())
+
+    def _cache(self, view: View, state: TableState, running: _Running) -> Path | None:
+        """Return the cache of a view's row numbers, making it if it is missing.
+
+        Parameters
+        ----------
+        view : View
+            A view that sorts or filters.
+        state : TableState
+            Its filters, checked.
+        running : _Running
+            The request, by which ``cancel`` stops the making.
+
+        Returns
+        -------
+        Path or None
+            The cache file, or ``None`` when the request was cancelled
+            (while it waited for another request making the same file, or
+            while it made the file; its temporary file is then removed when
+            polars stops).
+
+        Notes
+        -----
+        The row numbers are written to ``<hash>.<random>.tmp`` in
+        ``cache_dir`` with ``sink_parquet`` (zstd) and renamed to the cache's
+        name (``os.replace``) when they are all written, so a cache file is
+        always whole. A request for the same view while one makes it waits
+        for it (one lock per file) and reads the file it made.
+        """
+        path = self.cache_path(view)
+        lock = self._cache_lock(path.name)
+        while not lock.acquire(timeout=POLL_INTERVAL):
+            if running.cancelled.is_set():
+                return None
+        try:
+            if path.exists():
+                return path
+            temporary = path.with_name(f"{path.stem}.{secrets.token_hex(8)}.tmp")
+            query = self._row_numbers(view, state).sink_parquet(
+                temporary, compression="zstd", lazy=True
+            )
+            done = self._wait(running, [query], leftover=temporary)
+            if done is None:
+                return None
+            os.replace(temporary, path)
+            return path
+        finally:
+            lock.release()
+
+    def _row_numbers(self, view: View, state: TableState) -> pl.LazyFrame:
+        """Return the query of a view's row numbers in the view's order.
+
+        Parameters
+        ----------
+        view : View
+            A view that sorts or filters.
+        state : TableState
+            Its filters, checked.
+
+        Returns
+        -------
+        pl.LazyFrame
+            One column of row numbers (``pl.UInt32``, or ``pl.UInt64`` for a
+            table of 2**32 rows or more): the rows the filters keep
+            (``filter_condition`` of the data table, without the search of
+            the whole table), sorted by the sort column with missing values
+            last and ties in the input's order.
+        """
+        used = list(
+            dict.fromkeys(
+                [*([] if view.sort is None else [view.sort.column]), *view.filters.columns()]
+            )
+        )
+        row = _free_name(used)
+        lazy = self._lazy.select(used).with_row_index(row)
+        if view.filters:
+            lazy = lazy.filter(filter_condition(state, [], self._schema))
+        if view.sort is not None:
+            lazy = lazy.sort(
+                view.sort.column,
+                descending=view.sort.descending,
+                nulls_last=True,
+                maintain_order=True,
+            )
+        dtype = pl.UInt32 if self._info.total_rows < 2**32 else pl.UInt64
+        return lazy.select(pl.col(row).cast(dtype))
+
+    def _wait(
+        self,
+        running: _Running,
+        queries: Sequence[pl.LazyFrame],
+        *,
+        leftover: Path | None = None,
+    ) -> list[pl.DataFrame] | None:
+        """Run queries in the background and wait for all of them.
+
+        Parameters
+        ----------
+        running : _Running
+            The request, by which ``cancel`` stops the queries.
+        queries : Sequence[pl.LazyFrame]
+            Queries to run at the same time.
+        leftover : Path or None
+            A file the queries write, removed when they are cancelled or
+            fail, once polars has stopped them.
+
+        Returns
+        -------
+        list[pl.DataFrame] or None
+            The result of each query, or ``None`` once the request is
+            cancelled (without waiting for polars to stop).
+
+        Raises
+        ------
+        Exception
+            What a query raised; the other queries are left to end in a
+            daemon thread.
+        """
+        started = [query.collect(background=True) for query in queries]
         with self._lock:
-            self._running[seq] = running
+            if not running.cancelled.is_set():
+                running.queries.extend(started)
+        results: list[pl.DataFrame | None] = [None] * len(started)
+        # A query that raised has given its error; polars panics when it is
+        # fetched again, so it is not handed to a thread that waits for it.
+        failed: set[int] = set()
         ended = False
         try:
             while not running.cancelled.is_set():
-                try:
-                    frame = query.fetch()
-                except Exception:
+                for index, query in enumerate(started):
+                    if results[index] is None:
+                        try:
+                            results[index] = query.fetch()
+                        except Exception:
+                            failed.add(index)
+                            raise
+                if all(result is not None for result in results):
                     ended = True
-                    if self._settle(seq, running):
-                        raise
-                    return None
-                if frame is not None:
-                    ended = True
-                    return frame if self._settle(seq, running) else None
+                    return [result for result in results if result is not None]
                 running.cancelled.wait(POLL_INTERVAL)
             return None
         finally:
             if not ended:
-                self._settle(seq, running)
-                _keep_until_ended(query)
+                for index, query in enumerate(started):
+                    if results[index] is None and index not in failed:
+                        query.cancel()
+                        if leftover is None:
+                            _keep_until_ended(query)
+                        else:
+                            threading.Thread(
+                                target=_remove_when_ended,
+                                args=(query, leftover),
+                                name="large-table-cancelled-cache",
+                                daemon=True,
+                            ).start()
 
     def column_stats(
         self, request: ColumnStatsRequest
@@ -360,12 +834,14 @@ class LargeTableReader:
         The summary does not depend on the filters, so each column is
         counted once in the reader's life: a later request for it returns
         the summary kept, and a request while it is being counted waits for
-        that counting instead of starting another.
+        that counting instead of starting another. The filters of the
+        request's view only mark the bins and values they keep, as the data
+        table marks them (``mark_histograms``).
 
         Parameters
         ----------
         request : ColumnStatsRequest
-            The column, by its position in the input.
+            The column, by its position in the input, and the view in use.
 
         Returns
         -------
@@ -377,7 +853,8 @@ class LargeTableReader:
         Raises
         ------
         ValueError
-            If ``request.column`` is not below the number of columns.
+            If ``request.column`` is not below the number of columns, or the
+            view does not fit the table (``table_state``).
         Exception
             What polars raised while counting (a file that cannot be read,
             and so on); a later request counts the column again.
@@ -385,9 +862,10 @@ class LargeTableReader:
         total = self._info.total_columns
         if request.column >= total:
             raise ValueError(f"column must be below {total}, not {request.column}")
+        state = self.table_state(request.view)
         job = self._stats_job(request.column)
         if not job.done.is_set():
-            running = _Running(query=None)
+            running = _Running()
             with self._lock:
                 self._running[request.seq] = running
             ended = False
@@ -403,7 +881,51 @@ class LargeTableReader:
         if job.error is not None:
             raise job.error
         assert job.result is not None
-        return replace(job.result, seq=request.seq)
+        return replace(self._marked(job, state), seq=request.seq)
+
+    def _marked(self, job: _StatsJob, state: TableState) -> ColumnStatsResponse:
+        """Return a summary with the bins and values that the filters keep marked.
+
+        Parameters
+        ----------
+        job : _StatsJob
+            A counting that has ended with its summary.
+        state : TableState
+            The filters of the request.
+
+        Returns
+        -------
+        ColumnStatsResponse
+            The summary kept, with ``in_filter`` from ``mark_histograms``: a
+            bin overlapping the column's range filter (every bin without
+            one), and a value among those chosen (every value when none is).
+        """
+        result = job.result
+        assert result is not None
+        if job.counted is None:
+            return result
+        name = result.column.name
+        marked = mark_histograms({name: job.counted}, state, self._schema)[name]
+        if isinstance(marked, Histogram):
+            assert result.histogram is not None
+            return replace(
+                result,
+                histogram=replace(
+                    result.histogram,
+                    bins=tuple(
+                        replace(item, in_filter=counted.in_filter)
+                        for item, counted in zip(result.histogram.bins, marked.bins, strict=True)
+                    ),
+                ),
+            )
+        assert result.values is not None
+        return replace(
+            result,
+            values=tuple(
+                replace(item, in_filter=counted.in_filter)
+                for item, counted in zip(result.values, marked.values, strict=True)
+            ),
+        )
 
     def _stats_job(self, column: int) -> _StatsJob:
         """Return the counting of a column's summary, starting it if needed.
@@ -444,7 +966,7 @@ class LargeTableReader:
             forgotten, so that a later request counts the column again.
         """
         try:
-            job.result = self._summarize(column)
+            job.result, job.counted = self._summarize(column)
         except Exception as error:  # noqa: BLE001 - handed to the requests waiting for it
             job.error = error
             with self._stats_lock:
@@ -453,7 +975,7 @@ class LargeTableReader:
         finally:
             job.done.set()
 
-    def _summarize(self, column: int) -> ColumnStatsResponse:
+    def _summarize(self, column: int) -> tuple[ColumnStatsResponse, ColumnHistogram | None]:
         """Count the summary of a column over every row.
 
         Parameters
@@ -463,12 +985,14 @@ class LargeTableReader:
 
         Returns
         -------
-        ColumnStatsResponse
+        tuple[ColumnStatsResponse, ColumnHistogram | None]
             The summary with ``seq`` 0: the histogram of a column that
             ``bin_kind`` cuts (``count_column_histograms``, as the htmx
             table counts it), the values of one that ``has_top_values``
             (the most frequent first, ties by value, at most
-            ``MAX_VALUES``), and the missing values of every column.
+            ``MAX_VALUES``), and the missing values of every column; and the
+            histogram or values as the data table keeps them, for
+            ``mark_histograms`` (``None`` without either).
         """
         info = self._info.columns[column]
         name = info.name
@@ -484,10 +1008,12 @@ class LargeTableReader:
             .row(0, named=True)
         )
 
+        kept: ColumnHistogram | None = None
         histogram = None
         if bin_kind(dtype) is not None:
             found = count_column_histograms(lazy, [name], {name: dtype}).get(name)
             if isinstance(found, Histogram):
+                kept = found
                 histogram = StatsHistogram(
                     kind=found.kind,
                     minimum=found.minimum,
@@ -508,7 +1034,11 @@ class LargeTableReader:
                 StatsValue(value, count, in_filter=True) for value, count in pairs[:MAX_VALUES]
             )
             others = sum(count for _, count in pairs[MAX_VALUES:])
-        return ColumnStatsResponse(
+            kept = TopValues(
+                values=tuple(TopValue(item.value, item.count, in_filter=True) for item in values),
+                others=others,
+            )
+        summary = ColumnStatsResponse(
             seq=0,
             column=info,
             rows=self._info.total_rows,
@@ -517,6 +1047,7 @@ class LargeTableReader:
             values=values,
             others=others,
         )
+        return summary, kept
 
     def _settle(self, seq: int, running: _Running) -> bool:
         """Decide whether a request ends with its result or as cancelled.
@@ -569,16 +1100,18 @@ class LargeTableReader:
 
         Notes
         -----
-        A cancelled read stops its polars query; a cancelled summary only
-        stops waiting, and its counting goes on to keep the summary. Of two
-        requests of the same ``seq`` at the same time, the later one
-        replaces the earlier: this cancels the later one.
+        A cancelled read stops its polars queries (the making of a cache
+        too); a cancelled summary only stops waiting, and its counting goes
+        on to keep the summary. Of two requests of the same ``seq`` at the
+        same time, the later one replaces the earlier: this cancels the
+        later one.
         """
         with self._lock:
             running = self._running.pop(seq, None)
             if running is None:
                 return False
             running.cancelled.set()
-        if running.query is not None:
-            running.query.cancel()
+            queries = list(running.queries)
+        for query in queries:
+            query.cancel()
         return True

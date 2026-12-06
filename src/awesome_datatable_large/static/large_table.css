@@ -100,6 +100,26 @@
   display: none;
 }
 
+/* A change of the sort or filters on its way, with its Cancel button. */
+.dt-large-status-busy {
+  color: var(--dt-muted);
+}
+
+.dt-large-status-cancel {
+  padding: 0.0625rem 0.5rem;
+  border: 1px solid var(--dt-border);
+  border-radius: 4px;
+  color: var(--dt-fg);
+  background: var(--dt-bg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.dt-large-status-cancel:hover,
+.dt-large-status-cancel:focus-visible {
+  background: var(--dt-accent-soft);
+}
+
 /* Elements sized by the variables, which large_table.js measures in pixels. */
 .dt-large-probe {
   position: absolute;
@@ -243,6 +263,22 @@
 
 .dt-large-name {
   font-weight: 600;
+}
+
+/* The name of a column that the table is filtered by. */
+.dt-large-colhead.dt-large-filtered .dt-large-name {
+  color: var(--dt-accent);
+}
+
+/* The direction of the sort, after the name of the column sorted by. */
+.dt-large-sort-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--dt-accent);
+}
+
+.dt-large-sort-icon:empty {
+  display: none;
 }
 
 .dt-large-corner .dt-large-name {
@@ -523,4 +559,131 @@
 .dt-large-top-others {
   color: var(--dt-muted);
   font-style: italic;
+}
+
+/* The sort of a column's menu: buttons that apply at once. */
+.dt-large-menu-item {
+  padding: 0.2rem 0.35rem;
+  border: none;
+  border-radius: 4px;
+  color: var(--dt-fg);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dt-large-menu-item:hover:not(:disabled),
+.dt-large-menu-item:focus-visible {
+  background: var(--dt-row-hover-bg);
+}
+
+.dt-large-menu-item[aria-pressed="true"] {
+  color: var(--dt-accent);
+  background: var(--dt-accent-soft);
+}
+
+.dt-large-menu-item:disabled {
+  color: var(--dt-muted);
+  cursor: default;
+}
+
+/* The filter of a column's menu: a draft until Apply. */
+.dt-large-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.dt-large-filter-label {
+  color: var(--dt-muted);
+  font-size: 0.8em;
+}
+
+.dt-large-filter-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 0.2rem 0.35rem;
+  border: 1px solid var(--dt-border);
+  border-radius: 4px;
+  color: var(--dt-fg);
+  background: var(--dt-bg);
+  font: inherit;
+}
+
+.dt-large-choices {
+  display: flex;
+  flex-direction: column;
+  max-height: 12rem;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.dt-large-choice-label {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+  cursor: pointer;
+}
+
+.dt-large-choice-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dt-large-choice-label .dt-large-count {
+  color: var(--dt-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dt-large-filter-nulls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.75rem;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.dt-large-filter-nulls legend {
+  width: 100%;
+  padding: 0;
+}
+
+.dt-large-filter-null {
+  cursor: pointer;
+}
+
+.dt-large-filter-buttons {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: flex-end;
+}
+
+.dt-large-filter-apply,
+.dt-large-filter-clear {
+  padding: 0.2rem 0.75rem;
+  border: 1px solid var(--dt-border);
+  border-radius: 4px;
+  color: var(--dt-fg);
+  background: var(--dt-bg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.dt-large-filter-apply {
+  border-color: var(--dt-accent);
+  color: var(--dt-bg);
+  background: var(--dt-accent);
+}
+
+.dt-large-filter-clear:hover,
+.dt-large-filter-clear:focus-visible {
+  background: var(--dt-accent-soft);
 }
