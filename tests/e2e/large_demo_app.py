@@ -1,7 +1,7 @@
 """A Starlette app serving one large table to the E2E tests.
 
 It is only for the tests: one page that mounts ``large_table.js`` over a
-``LargeTableReader``, the routes of the reader (``/large/info``,
+``LargeTableReader`` with ``column_index.js`` on its left, the routes of the reader (``/large/info``,
 ``/large/read``, ``/large/cancel``), and ``awesome_datatable_large``'s
 static files. Run by hand over Parquet files with
 ``uv run --directory tests/e2e -m large_demo_app <file>... --cache-dir <dir>``
@@ -38,6 +38,8 @@ TALL_ROWS = 1_000_000
 # Rows and columns of the wide demo table.
 WIDE_ROWS = 200
 WIDE_COLUMNS = 2_000
+# Columns of the very wide demo table (one row), for the column index.
+VERY_WIDE_COLUMNS = 100_000
 
 PAGE = f"""<!doctype html>
 <html lang="en">
@@ -46,20 +48,30 @@ PAGE = f"""<!doctype html>
   <title>Large table</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="{LARGE_STATIC_URL}/large_table.css">
+  <style>
+    .layout {{ display: flex; gap: 1rem; align-items: flex-start; }}
+    #index {{ flex: none; width: 16rem; }}
+    #table {{ flex: 1; min-width: 0; }}
+  </style>
 </head>
 <body>
   <main>
     <h1>Large table</h1>
-    <div id="table"></div>
+    <div class="layout">
+      <div id="index"></div>
+      <div id="table"></div>
+    </div>
   </main>
   <script type="module">
     import {{ mountLargeTable }} from "{LARGE_STATIC_URL}/large_table.js";
+    import {{ mountColumnIndex }} from "{LARGE_STATIC_URL}/column_index.js";
 
     window.largeTable = mountLargeTable(document.getElementById("table"), {{
       infoUrl: "{INFO_URL}",
       readUrl: "{READ_URL}",
       cancelUrl: "{CANCEL_URL}",
     }});
+    window.columnIndex = mountColumnIndex(document.getElementById("index"), window.largeTable);
   </script>
 </body>
 </html>
@@ -102,6 +114,17 @@ def wide_frame() -> pl.DataFrame:
     )
 
 
+def very_wide_frame() -> pl.LazyFrame:
+    """Return the very wide demo table: 1 row by ``VERY_WIDE_COLUMNS`` columns.
+
+    Returns
+    -------
+    pl.LazyFrame
+        Columns ``c000000`` to ``c099999`` (int64), each holding its position.
+    """
+    return pl.LazyFrame({f"c{column:06d}": [column] for column in range(VERY_WIDE_COLUMNS)})
+
+
 def no_rows_frame() -> pl.LazyFrame:
     """Return a table of 0 rows by 3 columns.
 
@@ -135,7 +158,8 @@ def page(_request: Request) -> HTMLResponse:
     Returns
     -------
     HTMLResponse
-        The page, whose ``window.largeTable`` is the table's handle.
+        The page, whose ``window.largeTable`` is the table's handle and
+        ``window.columnIndex`` the column index's handle.
     """
     return HTMLResponse(PAGE)
 

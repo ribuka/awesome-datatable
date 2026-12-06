@@ -25,6 +25,10 @@
  * each side, keeps only the last range received, drops a response whose
  * seq is not the latest, and, before sending a new read while one is on its
  * way, aborts that fetch and posts its seq to cancelUrl.
+ *
+ * `scrollToColumn(position, { highlight: true })` (used by the column index,
+ * column_index.js) also marks the column's header with `dt-large-jump` for
+ * JUMP_HIGHLIGHT_MS; a later highlight moves it and starts the time again.
  */
 
 // Largest height or width of the spacer, in pixels. A table larger than
@@ -35,6 +39,8 @@ const MAX_SCROLL_PX = 8_000_000;
 // (R3 in docs/spec.md).
 const READ_AHEAD_ROWS = 1000;
 const READ_AHEAD_COLUMNS = 50;
+// How long scrollToColumn(position, { highlight: true }) marks the header.
+const JUMP_HIGHLIGHT_MS = 1500;
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 const LOG_PREFIX = "awesome-datatable-large:";
@@ -239,13 +245,14 @@ function covers(outer, inner) {
  *   cancels (POST), all required.
  * @returns {{
  *   ready: Promise<object>,
- *   scrollToColumn: (position: number) => void,
+ *   scrollToColumn: (position: number, options?: {highlight?: boolean}) => void,
  *   scrollToRow: (row: number) => void,
  *   cancel: () => void,
  *   destroy: () => void,
  * }} Handle of the table: `ready` resolves with the table information
  *   (rejects if it fails to load); `scrollToColumn` shows a column just
- *   right of the row numbers and `scrollToRow` a row at the top; `cancel`
+ *   right of the row numbers (with `highlight: true`, marking its header for
+ *   1.5 seconds) and `scrollToRow` a row at the top; `cancel`
  *   stops the read on its way; `destroy` cancels and empties `root`.
  */
 export function mountLargeTable(root, options) {
@@ -300,6 +307,11 @@ export function mountLargeTable(root, options) {
   // Wheel movement on a scaled axis not yet a whole row (column).
   let wheelRows = 0;
   let wheelColumns = 0;
+  // The column whose header is highlighted after a jump, and its timer.
+  // The headers are drawn again on every scroll, so the highlight is kept
+  // as this position and put on the header each time it is drawn.
+  let jumpColumn = null;
+  let jumpTimer = 0;
 
   /** Show a message in the status line, or clear it with "". */
   function showStatus(text) {
@@ -328,6 +340,33 @@ export function mountLargeTable(root, options) {
     columnsAxis.viewport = scroll.clientWidth;
     grid.style.height = `${Math.min(rowsAxis.viewport, rowsAxis.total())}px`;
     grid.style.width = `${Math.min(columnsAxis.viewport, columnsAxis.total())}px`;
+  }
+
+  /** Draw now instead of in the next frame, so the new place shows at once. */
+  function updateNow() {
+    if (frame !== 0) {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
+    update();
+  }
+
+  /**
+   * Highlight a column's header for JUMP_HIGHLIGHT_MS, ending the highlight
+   * of an earlier jump.
+   *
+   * @param {number} position Column, already within the table.
+   */
+  function highlightColumn(position) {
+    clearTimeout(jumpTimer);
+    jumpColumn = position;
+    jumpTimer = setTimeout(() => {
+      jumpTimer = 0;
+      jumpColumn = null;
+      for (const item of headCells) {
+        item.element.classList.remove("dt-large-jump");
+      }
+    }, JUMP_HIGHLIGHT_MS);
   }
 
   /** Run `update` once in the next frame. */
@@ -410,6 +449,7 @@ export function mountLargeTable(root, options) {
       item.element.style.left = left(k);
       setAttribute(item.element, "aria-colindex", String(c0 + k + 2));
       setAttribute(item.element, "title", column.name);
+      item.element.classList.toggle("dt-large-jump", c0 + k === jumpColumn);
       setText(item.name, column.name);
       setText(item.type, column.type);
     });
@@ -696,7 +736,7 @@ export function mountLargeTable(root, options) {
 
   return {
     ready,
-    scrollToColumn(position) {
+    scrollToColumn(position, { highlight = false } = {}) {
       if (info === null || destroyed) {
         return;
       }
@@ -704,7 +744,10 @@ export function mountLargeTable(root, options) {
         measure();
       }
       columnsAxis.scrollTo(scroll, Number(position));
-      schedule();
+      if (highlight && columnsAxis.count > 0) {
+        highlightColumn(clamp(Math.floor(Number(position)), 0, columnsAxis.count - 1));
+      }
+      updateNow();
     },
     scrollToRow(row) {
       if (info === null || destroyed) {
@@ -714,7 +757,7 @@ export function mountLargeTable(root, options) {
         measure();
       }
       rowsAxis.scrollTo(scroll, Number(row));
-      schedule();
+      updateNow();
     },
     cancel,
     destroy() {
@@ -724,6 +767,7 @@ export function mountLargeTable(root, options) {
       cancel();
       destroyed = true;
       infoController.abort();
+      clearTimeout(jumpTimer);
       if (frame !== 0) {
         cancelAnimationFrame(frame);
         frame = 0;

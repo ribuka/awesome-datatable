@@ -1,18 +1,20 @@
 /* The large table (awesome_datatable_large): large_table.js draws only the
    cells in view inside .dt-large-grid, which stays in the scroll box while
-   .dt-large-spacer gives the box the size of the whole table. Every class
-   starts with dt-large; the colors, lines, and fonts are the --dt-*
+   .dt-large-spacer gives the box the size of the whole table; the column
+   index (column_index.js) draws only the items in view of its list. Every
+   class starts with dt-large; the colors, lines, and fonts are the --dt-*
    variables of the htmx table. */
 
 /* Defaults of the variables used here: the light scheme of the htmx table's
    :where(.dt-root) in datatable.css, and the sizes of the large table. */
-:where(.dt-root.dt-large) {
+:where(.dt-root.dt-large, .dt-root.dt-large-column-index) {
   --dt-fg: #1f2328;
   --dt-muted: #5f6b7a;
   --dt-border: #d8dee4;
   --dt-bg: #ffffff;
   --dt-header-bg: #f8fafc;
   --dt-row-hover-bg: #f8fafc;
+  --dt-accent-soft: #e8f0fe;
   --dt-danger: #c62828;
   --dt-radius: 8px;
   --dt-font: inherit;
@@ -177,4 +179,104 @@
 
 .dt-large[aria-busy="true"] .dt-large-pending {
   cursor: progress;
+}
+
+/* The header of the column scrolled to by a click in the column index,
+   for 1.5 seconds. */
+.dt-large-colhead.dt-large-jump {
+  background: var(--dt-accent-soft);
+}
+
+/* The column index: a search box, the number of columns found, and the list
+   of their names, of which column_index.js draws the items in view. */
+.dt-large-column-index {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 0;
+  color: var(--dt-fg);
+  font-family: var(--dt-font);
+  font-size: var(--dt-font-size);
+}
+
+.dt-large-index-search {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--dt-border);
+  border-radius: var(--dt-radius);
+  color: var(--dt-fg);
+  font: inherit;
+  background: var(--dt-bg);
+}
+
+.dt-large-index-count {
+  color: var(--dt-muted);
+  font-size: 0.8em;
+}
+
+.dt-large-index-status {
+  color: var(--dt-danger);
+}
+
+.dt-large-index-status:empty {
+  display: none;
+}
+
+/* Sized by the variable, which column_index.js measures in pixels. */
+.dt-large-index-probe {
+  position: absolute;
+  height: var(--dt-large-row-height);
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.dt-large-index-list {
+  position: relative;
+  max-height: var(--dt-max-height);
+  overflow: auto;
+  border: 1px solid var(--dt-border);
+  border-radius: var(--dt-radius);
+  background: var(--dt-bg);
+}
+
+.dt-large-index-spacer {
+  position: relative;
+}
+
+.dt-large-index-item {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--dt-large-row-height);
+  padding: 0 0.75rem;
+  overflow: hidden;
+  white-space: nowrap;
+  line-height: var(--dt-large-row-height);
+}
+
+.dt-large-index-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dt-large-index-type {
+  flex: none;
+  margin-left: auto;
+  color: var(--dt-muted);
+  font-family: var(--dt-mono-font);
+  font-size: 0.8em;
+}
+
+.dt-large-index-jumpable .dt-large-index-item {
+  cursor: pointer;
+}
+
+.dt-large-index-jumpable .dt-large-index-item:hover {
+  background: var(--dt-row-hover-bg);
 }

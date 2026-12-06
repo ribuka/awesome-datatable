@@ -94,8 +94,9 @@ The large table's paths are under `src/awesome_datatable_large/`.
 | Path | Contents | polars |
 | --- | --- | --- |
 | `__init__.py` | Re-exports `STATIC_DIR` and the names of `messages.py` (`__all__`). | Not imported |
-| `assets.py` | `STATIC_DIR`: the directory of `large_table.js` and `large_table.css`. | Not imported |
-| `static/large_table.js`, `static/large_table.css` | The page of the table: `mountLargeTable` (an ES module) draws the cells in view with virtual scrolling both ways, reads the range in view widened, drops stale responses, and cancels reads no longer needed; the look (every class starts with `dt-large`). | Not imported |
+| `assets.py` | `STATIC_DIR`: the directory of `large_table.js`, `column_index.js`, and `large_table.css`. | Not imported |
+| `static/large_table.js`, `static/large_table.css` | The page of the table: `mountLargeTable` (an ES module) draws the cells in view with virtual scrolling both ways, reads the range in view widened, drops stale responses, and cancels reads no longer needed; the look of the table and of the column index (every class starts with `dt-large`). | Not imported |
+| `static/column_index.js` | The column index: `mountColumnIndex` (an ES module that does not import `large_table.js`) lists every column with a search, drawing only the items in view, and scrolls the table to a column on a click through the table's handle. | Not imported |
 | `messages.py` | The requests and responses and their JSON values: `ReadRequest`, `ReadResponse`, `ColumnInfo`, `TableInfo`, `CancelRequest`, `CancelledResponse`. | Not imported |
 | `reader.py` | `LargeTableReader`: reads a range of rows by a range of columns of a `LazyFrame` or of Parquet files, and cancels a running read. Not re-exported by `__init__.py`. | Imported |
 
@@ -873,7 +874,7 @@ The handle that `mountLargeTable` returns:
 | Member | Use |
 | --- | --- |
 | `ready` | A `Promise` resolved with the `TableInfo` JSON once it is received; rejected when `infoUrl` fails. |
-| `scrollToColumn(position)` | Shows the column just right of the row numbers; the rows in view stay. |
+| `scrollToColumn(position, { highlight })` | Shows the column just right of the row numbers; the rows in view stay. With `highlight: true`, its header gets `dt-large-jump` for 1.5 seconds; a later highlight moves it and starts the time again. |
 | `scrollToRow(row)` | Shows the row at the top; the columns in view stay. |
 | `cancel()` | Aborts the read on its way, if any, and posts its cancel. |
 | `destroy()` | Cancels, stops listening (events and `ResizeObserver`), and empties the element. |
@@ -893,10 +894,11 @@ Elements and classes of the large table:
 | `.dt-large-index` | Row number (`role="rowheader"`, `aria-colindex="1"`). |
 | `.dt-large-cell` | A value (`role="gridcell"`, `aria-colindex`), on one line with an ellipsis and its whole text in `title`. |
 | `.dt-large-null`, `.dt-large-pending` | An empty cell of a missing value, and of a value not received yet. |
+| `.dt-large-colhead.dt-large-jump` | The header of the column scrolled to with `highlight: true`, for 1.5 seconds (background `--dt-accent-soft`). |
 | `.dt-large-probe` | Hidden elements sized by the variables, which the script measures. |
 
 The large table uses `--dt-fg`, `--dt-muted`, `--dt-border`, `--dt-bg`,
-`--dt-header-bg`, `--dt-row-hover-bg`, `--dt-danger`, `--dt-radius`,
+`--dt-header-bg`, `--dt-row-hover-bg`, `--dt-accent-soft`, `--dt-danger`, `--dt-radius`,
 `--dt-font`, `--dt-font-size`, `--dt-mono-font`, `--dt-col-width` (width of
 each column), and `--dt-max-height` (height of the scroll box) as the htmx
 table does (see [CSS variables](#css-variables); the dark scheme is not
@@ -909,6 +911,71 @@ there yet), and two of its own:
 
 The script reads them in pixels before drawing and again when the
 element's size changes.
+
+### Column index
+
+`column_index.js` lists every column of the table with a search; a single
+click on an item scrolls the table to that column. Mount it on another
+empty element with the table's handle:
+
+```html
+<div id="index"></div>
+<div id="table"></div>
+<script type="module">
+  import { mountLargeTable } from "/static/large/large_table.js";
+  import { mountColumnIndex } from "/static/large/column_index.js";
+
+  const table = mountLargeTable(document.getElementById("table"), {
+    infoUrl: "/large/info",
+    readUrl: "/large/read",
+    cancelUrl: "/large/cancel",
+  });
+  const index = mountColumnIndex(document.getElementById("index"), table, { jumpable: true });
+  index.setJumpable(false); // e.g. jump only while the table fills the screen
+</script>
+```
+
+- It does not import `large_table.js`; it uses only the handle's `ready`
+  (for the columns) and `scrollToColumn` (for the jump). An application
+  with a column list of its own can skip it and call
+  `table.scrollToColumn(position, { highlight: true })` itself.
+- The element gets the classes `dt-root` and `dt-large-column-index`.
+- A search box (`Search columns`), the number of columns found
+  (`<n> of <total> columns`), and the list of their names and types, in the
+  input's order. Only the items in view are drawn, so 100,000 columns stay
+  light.
+- The search keeps the columns whose name holds every word of the box, as
+  the htmx table's search does: words separated by whitespace, case
+  ignored. An empty box lists every column. It narrows on every input.
+- While the index is jumpable, a left click on an item (a single click)
+  scrolls the table so that the column is just right of the row numbers,
+  leaves the rows in view, and highlights its header for 1.5 seconds. A
+  later click wins. While it is not jumpable, a click does nothing and
+  sends nothing. Right clicks and drags do not jump; there is no key or
+  double click for it.
+- The application decides when the index is jumpable: `options.jumpable`
+  (default `true`) at first, then `setJumpable(on)`.
+- `Failed to load the columns.` shows when the table's `ready` is rejected.
+
+The handle that `mountColumnIndex` returns:
+
+| Member | Use |
+| --- | --- |
+| `setJumpable(on)` | Turns the jump by a click on or off; the items drawn get their new `title` at once. |
+| `jumpable()` | Whether a click jumps now. |
+| `destroy()` | Stops listening and empties the element. |
+
+Elements and classes of the column index:
+
+| Selector | Element |
+| --- | --- |
+| `.dt-root.dt-large-column-index` | The element the application gave. |
+| `.dt-large-index-search` | The search box (`type="search"`, `aria-label` and `placeholder` `Search columns`). |
+| `.dt-large-index-count` | `<n> of <total> columns`. |
+| `.dt-large-index-status` | `role="status"`: `Failed to load the columns.`; empty otherwise. |
+| `.dt-large-index-list` | The scrolled list (`role="list"`, as high as `--dt-max-height` at most); `.dt-large-index-jumpable` while a click jumps (a pointer cursor on the items). |
+| `.dt-large-index-item` | A column (`role="listitem"`, as high as `--dt-large-row-height`) with `.dt-large-index-name` and `.dt-large-index-type`; `title` is `<name> (<type>)`, followed by a line `Click to scroll the table to this column` while a click jumps. |
+| `.dt-large-index-probe` | A hidden element sized by `--dt-large-row-height`, which the script measures. |
 
 ### Routes of an application
 

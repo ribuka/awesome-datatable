@@ -42,6 +42,7 @@
   | `reader.py` | `LargeTableReader` | 使う |
 
   - 2-3 で足したもの：`assets.py`（`STATIC_DIR = Path(__file__).parent / "static"`。polars を使わない）と `static/large_table.js`・`static/large_table.css`。`__init__.py` は `STATIC_DIR` も再 export する。
+  - 2-4 で足したもの：`static/column_index.js`（列の索引。`large_table.js` を import しない）。CSS は `static/large_table.css` に足した。
   - `__all__` は `STATIC_DIR`・`CancelRequest`・`CancelledResponse`・`ColumnInfo`・`ReadRequest`・`ReadResponse`・`TableInfo`（`STATIC_DIR` は 2-3 で足した）。`LargeTableReader` は `from awesome_datatable_large.reader import LargeTableReader` で明示して import する。
   - 検査は `tests/test_large_imports.py`：AST で、パッケージ全体が標準ライブラリ・polars・Jinja2・`awesome_datatable` だけを import し、`reader.py`（と `reader/` の下）以外は polars と `awesome_datatable` を import しないことを調べ、別のプロセスで `import awesome_datatable_large` の後に `polars` と `awesome_datatable` が `sys.modules` に無いことを確かめる。
   - wheel の `packages` に `src/awesome_datatable_large` を足した（2-2）。
@@ -189,7 +190,7 @@ JSON で受ける。部品が dataclass との変換を持つ。
 - [auto] `options` は `infoUrl`（GET → `TableInfo`）・`readUrl`（POST `ReadRequest` → `ReadResponse` か `CancelledResponse`）・`cancelUrl`（POST `CancelRequest`。応答の中身は読まない）の 3 つの URL で、すべて必須（無いと `TypeError`）。`POST` は `Content-Type: application/json`。
   - 理由：HTTP の経路はアプリが決める。部品は URL だけを知る。2-5・2-6 で URL を足す。
 - `ready` は `TableInfo` の JSON で解決し、`infoUrl` が失敗すると拒否する。失敗は `.dt-large-status` に `Failed to load the table.` を出し、`console.error` を出す（`ready` を受けないアプリでも未処理の拒否にしない）。
-- `scrollToRow(row)` はその行を一番上に、`scrollToColumn(position)` はその列を行番号の列のすぐ右に出す（ほかの軸は変えない）。`cancel()` は実行中の読み出しを止めて取り消しを送る。`destroy()` は取り消してから、イベントと `ResizeObserver` を外し、`root` を空にし、部品が付けたクラスと `aria-busy` を外す。
+- `scrollToRow(row)` はその行を一番上に、`scrollToColumn(position)` はその列を行番号の列のすぐ右に出す（ほかの軸は変えない。2-4 で見出しを強調する `highlight` を足した。「列の索引（2-4）」）。`cancel()` は実行中の読み出しを止めて取り消しを送る。`destroy()` は取り消してから、イベントと `ResizeObserver` を外し、`root` を空にし、部品が付けたクラスと `aria-busy` を外す。
 - [auto] `root` のクラスは `dt-root dt-large`。ページが今の表と同じ `.dt-root` の変数を上書きすれば両方が変わる。今の表の JS は `[data-datatable]` だけを見るので動かない。
 
 **描き方**
@@ -234,6 +235,60 @@ JSON で受ける。部品が dataclass との変換を持つ。
   - 1,000,000 行 × 28px が 8,000,000px を越えるので、比で写すスクロールを CI で確かめられる。
 - [auto] `tests/test_no_external_resources.py` は `awesome_datatable` と `awesome_datatable_large` の両方のファイルを調べる（「どの種類のファイルも見つかる」は 2 つを合わせた集合で見る。テストの ID は `src/` からのパス）。
 - 手で動かすとき：`uv run --directory tests/e2e -m large_demo_app <Parquet のファイル>... --cache-dir <ディレクトリ>`（パスは `tests/e2e` から読む）で uvicorn が `http://127.0.0.1:8000/` で配る。
+
+## 列の索引（2-4）
+
+`static/column_index.js`（ES モジュール）と、`static/large_table.css` の `dt-large-index-*`・`dt-large-jump`。polars を import しない側（`STATIC_DIR`）に置く。
+
+**ddviz の #509 の操作と、その写し方**
+
+- 列の索引のクリック操作は ribuka/ddviz#509（実装は ribuka/ddviz の PR #512）にそろえる。入口は列の一覧の項目の左クリック（シングルクリック）、移動できる間だけ、手がかりはカーソルと `title`、移動先は行番号の列のすぐ右、縦は変えない、見出しを 1500ms 強調、後のクリックが勝つ。（ユーザー判断）
+  - 右クリックのメニュー・ダブルクリック・キーボードでの移動、縦（行）の移動、値のセルの強調、強調の長さの設定、索引の並べ替え（入力の列の順だけ）、ドラッグは対象外。HTML5 の D&D ではドラッグの後に `click` が出ず、右クリックでは `click` が出ないので、アプリのドラッグや右クリックとぶつからない。
+- [auto] 部品はシングルクリックで移動する入口と `setJumpable(on)` を持ち、「いつ移動できるか」はアプリが決める。
+  - 理由：ddviz の「表が描画領域いっぱいのときだけ」はアプリの画面の状態で、部品は知らない。ddviz は表を広げたときに `setJumpable(true)`、戻したときに `setJumpable(false)` を呼べば #509 と同じになる。
+- [auto] 既定は移動できる（`options.jumpable` の既定は `true`）。
+  - 理由：Viewer（ddviz の計画 5-2）のように表がいつも出ていて、広げる操作の無いアプリでは、移動できないままにする理由が無い。ddviz は最初に `false` を渡す。
+- [auto] 位置の求め方：索引は入力の列の順で、位置は `TableInfo.columns` の添字。サーバーへは問い合わせず、移動は同期で行う。
+  - 理由：ddviz は列リストと表の並びが違うので位置の問い合わせが要り、古い答えを捨てる仕組みも要った。この部品では索引と表が同じ並びなので、どちらも要らない。後のクリックが勝つのは、強調のタイマーのやり直しだけで決まる。
+- 移動できないときのクリックは何もしない（スクロールも、サーバーへの要求もしない）。
+
+**入口とハンドル**
+
+- `export function mountColumnIndex(root, table, options)` がハンドル `{setJumpable, jumpable, destroy}` を返す。`table` は `mountLargeTable` のハンドル（無いと `TypeError`）。
+- [auto] `column_index.js` は `large_table.js` を import しない。受け取ったハンドルの `ready`（列の一覧）と `scrollToColumn`（移動）だけを使う。
+  - 理由：自分の列リストを使うアプリ（ddviz は使ってよい）は列の索引を読まずに済み、表とはハンドルだけでつながる。
+- `setJumpable(on)` は、今出ている項目の `title` をすぐ書き換え、その後の検索やスクロールで作り直す項目にも同じ規則で付ける。`destroy()` はイベントと `ResizeObserver` を外し、`root` を空にし、部品が付けたクラスを外す。
+- `root` のクラスは `dt-root dt-large-column-index`。CSS の変数の既定値は `:where(.dt-root.dt-large, .dt-root.dt-large-column-index)` に置き、表と同じ値を使う。
+- `table.ready` が拒否されたら（`AbortError` 以外）、`.dt-large-index-status`（`role="status"`）に `Failed to load the columns.` を出し、`console.error` を出す。
+
+**一覧**
+
+- 構造：検索の欄 `.dt-large-index-search`（`type="search"`、`aria-label`・`placeholder` は `Search columns`）、件数 `.dt-large-index-count`（`<n> of <total> columns`）、`.dt-large-index-status`、スクロールする一覧 `.dt-large-index-list`（`role="list"`。最大の高さは `--dt-max-height`）。一覧の中のスペーサー `.dt-large-index-spacer`（高さ = 出す列の数 × 項目の高さ）に、項目 `.dt-large-index-item`（`role="listitem"`。列名 `.dt-large-index-name` と型 `.dt-large-index-type`。型は `TableInfo` の `type`、つまり `dtype_label`）を絶対位置で並べる。
+- [auto] 一覧の描き方：縦の仮想スクロールで、見えている項目（とその下の 1 つ）だけを描く。項目の高さは `--dt-large-row-height`（隠れた `.dt-large-index-probe` を測る）。
+  - 理由：10 万個の項目を DOM に置くと、検索のたびに作り直すのが重い。
+  - 描き直しは、検索の入力と一覧の `scroll` のたびにその場で（`requestAnimationFrame` を待たずに）行う。大きさの変化（`ResizeObserver`）だけは次のフレームで測り直す。
+  - 10 万列 × 28px は 2,800,000px で、表の `MAX_SCROLL_PX`（8,000,000px）より小さいので、比で写すスクロールは持たない。
+- [auto] 検索の規則：今の表の `search_terms` と同じ（空白で語に分け、小文字にし、重複を除き、すべての語を列名（小文字）が含む列だけを元の順で出す。語はただの文字列）。空なら全列。入力のたびに（間を置かずに）絞り、一覧を先頭に戻す。
+  - 理由：検索の意味を今の表とそろえる。列名は JS で絞るので、Python の関数を呼ばずに同じ規則を JS に書き、E2E で Python の `search_terms` で数えた結果と同じになることを確かめる。
+  - 空白は Python の `str.split()` と同じ文字（`str.isspace()` が真の文字）で、JS の `\s` は使わない。`\s` は U+001C〜U+001F と U+0085 を含まず、U+FEFF を含むので、語の分け方が `search_terms` とずれる（PR #47 のレビューの指摘。`test_search_splits_at_the_whitespace_of_python` が確かめる）。
+- 移動できる間だけ、一覧に `dt-large-index-jumpable` を付けて項目のカーソルを `pointer`（とホバーの背景）にし、項目の `title` を `<列名> (<型>)` の後に改行して `Click to scroll the table to this column` を足したものにする。ふだんは既定のカーソルで、`title` は `<列名> (<型>)` だけ。
+- [auto] 部品の文言は英語（`Search columns`、`Click to scroll the table to this column`、`<n> of <total> columns`、`Failed to load the columns.`）。理由：今の表の文言（`Filter by`、`Apply` など）と同じく英語にそろえる。ddviz の日本語の文言は ddviz の列リストの側。
+
+**移動と強調（表の側）**
+
+- 項目の左クリック（`click` で `event.button === 0`）で、移動できるなら `table.scrollToColumn(position, { highlight: true })` を呼ぶ。
+- ハンドルの `scrollToColumn(position, { highlight })`（2-3 のものを広げた）：その列を行番号の列のすぐ右に出し（最後の方の列でブラウザが丸めたときや、比で写す軸の最後の方では左端に来ないが、画面の中には出る）、縦のスクロールは変えない。
+  - `highlight: true` のとき、その列の見出しのセルに `dt-large-jump` を付け、1500ms 後に外す。次の強調でタイマーをやり直し、強調を後の列に移す（後のクリックが勝つ）。値のセルは変えない。
+  - 見出しはスクロールのたびに描き直すので、強調は「強調している列の位置」の状態で持ち、描くたびに付ける。
+  - [auto] `scrollToColumn`・`scrollToRow` は、次のフレームを待たずにその場で描く（予約していたフレームは取り消す）。理由：移動した列と強調をクリックのすぐ後に出すため。2 つの入口の振る舞いをそろえる。
+- [auto] 強調の背景は `--dt-accent-soft`（今の表の、選んだ欠損値フィルタの背景と同じ変数。ddviz の `--accent-bg` に当たる）。既定値は `datatable.css` の明るい配色と同じ `#e8f0fe` を `large_table.css` の既定値に足した。
+
+**検査**
+
+- [auto] `tests/e2e/test_large_column_index.py`。時間は Playwright の `page.clock` で止めて進める。理由：クリックとスクロールと強調の時間はブラウザの中でしか確かめられない。CI の E2E のジョブで動く。
+  - 横長の表（200 行 × 2,000 列）で、移動（行番号の列の右端と 1px 以内、`scrollTop` が変わらない、1499ms では強調が残り 1500ms で消える）、移動できないとき（`scrollLeft` も `/large/read` の要求も変わらない、カーソルと `title`）、右クリック、後のクリックが勝つこと、検索（`C15 0` で 19 列、Python の `search_terms` と同じ結果）を確かめる。
+  - 1 行 × 100,000 列の `LazyFrame`（`tests/e2e/conftest.py` の `large_table("very_wide")`）で、項目が 200 個以下で、一覧の一番下に最後の列が出ることを確かめる。
+- デモ（`tests/e2e/large_demo_app.py`）のページは、表の左に列の索引を置き（`jumpable` の既定のまま）、ハンドルを `window.columnIndex` に置く（デモだけ）。索引の分だけ表が狭くなるので、全列を 1 画面で見る `test_first_read_is_the_view_widened` は画面の幅を 1600px にした。
 
 ## 並べ替えとフィルタのキャッシュ
 
