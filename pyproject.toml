@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "awesome-datatable"
-version = "0.1.0"
+dynamic = ["version"]
 description = "A polars table filtered, sorted, and paged on the server and shown with htmx."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -24,8 +24,16 @@ dev = [
     "uvicorn==0.54.0",
 ]
 
+[tool.hatch.version]
+path = "VERSION"
+pattern = '^(?P<version>\S+)\s*$'
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/awesome_datatable"]
+
+[tool.uv]
+# The version comes from VERSION, so a change to it reinstalls the package.
+cache-keys = [{ file = "pyproject.toml" }, { file = "VERSION" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

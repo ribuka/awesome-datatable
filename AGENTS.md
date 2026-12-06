@@ -8,6 +8,7 @@
 
 ## Component rules
 
+- `docs/spec.md` holds the design of the large-table component (`awesome_datatable_large`) with its reasons, and the measurement results. Read the relevant sections before working on that component; when a decision is made or a measurement is taken, update `docs/spec.md` in the same change.
 - The package imports only the standard library, polars, and Jinja2 (`tests/test_table_imports.py`); it never depends on a web framework or on an application that uses it.
 - The component loads no external resource (scripts, stylesheets, fonts, icons, or images from a CDN or any other URL).
   Keep icons as inline SVG in the templates or as files shipped in `static/` (`tests/test_no_external_resources.py`).
