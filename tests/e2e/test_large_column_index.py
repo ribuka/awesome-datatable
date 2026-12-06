@@ -214,6 +214,26 @@ def test_search_keeps_columns_holding_every_word(page: Page, large_server_url: s
     expect(_items(page).first.locator(".dt-large-index-name")).to_have_text("c0000")
 
 
+@pytest.mark.large_table("wide")
+def test_search_splits_at_the_whitespace_of_python(page: Page, large_server_url: str) -> None:
+    """The search splits words where Python's ``str.split`` does, also where JavaScript's whitespace class differs."""
+    _open(page, large_server_url)
+    count = page.locator(".dt-large-index-count")
+    # U+001C and U+0085 split in Python but are not \s; U+FEFF is \s but does not split in Python.
+    for separator in ["\t", "\x1c", "\x85", "\u3000", "\ufeff"]:
+        text = f"C15{separator}0"
+        terms = search_terms(text)
+        expected = [name for name in WIDE_NAMES if all(term in name.lower() for term in terms)]
+
+        _search(page).fill(text)
+
+        expect(count).to_have_text(f"{len(expected)} of {WIDE_COLUMNS} columns")
+        if expected:
+            expect(_items(page).first.locator(".dt-large-index-name")).to_have_text(expected[0])
+    assert search_terms("C15\x850") == ["c15", "0"]
+    assert search_terms("C15\ufeff0") == ["c15\ufeff0"]
+
+
 @pytest.mark.large_table("very_wide")
 def test_list_of_100000_columns_draws_only_the_items_in_view(page: Page, large_server_url: str) -> None:
     """With 100,000 columns the list draws at most 200 items, and its end shows the last column."""

@@ -57,16 +57,21 @@ function element(tag, className, attributes = {}) {
   return node;
 }
 
+// The characters Python's str.split() separates words at (those whose
+// str.isspace() is true). JavaScript's \s differs: it lacks U+001C to U+001F
+// and U+0085, and adds U+FEFF.
+const PYTHON_WHITESPACE = /[\t\n\v\f\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+
 /**
  * Split a search into the lowercase words a column name must contain: the
- * rule of the htmx table's `search_terms` (words separated by whitespace,
- * in lowercase, without repeats).
+ * rule of the htmx table's `search_terms` (words separated by Python's
+ * whitespace, in lowercase, without repeats).
  *
  * @param {string} text Search typed into the box.
  * @returns {string[]} The words; empty for a blank search.
  */
 function searchTerms(text) {
-  return [...new Set(text.toLowerCase().split(/\s+/).filter((word) => word !== ""))];
+  return [...new Set(text.toLowerCase().split(PYTHON_WHITESPACE).filter((word) => word !== ""))];
 }
 
 /**

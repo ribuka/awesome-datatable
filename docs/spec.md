@@ -270,6 +270,7 @@ JSON で受ける。部品が dataclass との変換を持つ。
   - 10 万列 × 28px は 2,800,000px で、表の `MAX_SCROLL_PX`（8,000,000px）より小さいので、比で写すスクロールは持たない。
 - [auto] 検索の規則：今の表の `search_terms` と同じ（空白で語に分け、小文字にし、重複を除き、すべての語を列名（小文字）が含む列だけを元の順で出す。語はただの文字列）。空なら全列。入力のたびに（間を置かずに）絞り、一覧を先頭に戻す。
   - 理由：検索の意味を今の表とそろえる。列名は JS で絞るので、Python の関数を呼ばずに同じ規則を JS に書き、E2E で Python の `search_terms` で数えた結果と同じになることを確かめる。
+  - 空白は Python の `str.split()` と同じ文字（`str.isspace()` が真の文字）で、JS の `\s` は使わない。`\s` は U+001C〜U+001F と U+0085 を含まず、U+FEFF を含むので、語の分け方が `search_terms` とずれる（PR #47 のレビューの指摘。`test_search_splits_at_the_whitespace_of_python` が確かめる）。
 - 移動できる間だけ、一覧に `dt-large-index-jumpable` を付けて項目のカーソルを `pointer`（とホバーの背景）にし、項目の `title` を `<列名> (<型>)` の後に改行して `Click to scroll the table to this column` を足したものにする。ふだんは既定のカーソルで、`title` は `<列名> (<型>)` だけ。
 - [auto] 部品の文言は英語（`Search columns`、`Click to scroll the table to this column`、`<n> of <total> columns`、`Failed to load the columns.`）。理由：今の表の文言（`Filter by`、`Apply` など）と同じく英語にそろえる。ddviz の日本語の文言は ddviz の列リストの側。
 
