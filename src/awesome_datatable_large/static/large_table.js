@@ -750,6 +750,11 @@ export function mountLargeTable(root, options) {
    * Return the input position of a row of the state, as the row number
    * column shows it, or "" while it has not arrived.
    *
+   * A row that has not arrived is blank even without a state: the server of
+   * an application may filter the rows before it reads, so the position of
+   * a row is not its number. A table without columns never reads, so it
+   * shows the positions.
+   *
    * @param {number} row Position in the sorted and filtered rows.
    * @returns {string} The row number.
    */
@@ -757,7 +762,7 @@ export function mountLargeTable(root, options) {
     if (held !== null && row >= held.rows[0] && row < held.rows[1]) {
       return String(held.rowNumbers[row - held.rows[0]]);
     }
-    return shownState === viewState && !isActive(viewState) ? String(row) : "";
+    return columnsAxis.count === 0 ? String(row) : "";
   }
 
   /** Write the rows of the state, and of the table when it is filtered, in the corner. */

@@ -984,8 +984,9 @@ app.mount("/static/large", StaticFiles(directory=STATIC_DIR), name="large")
 - The table reads `infoUrl` once, then shows every row and column by
   scrolling both ways, drawing only the cells in view. The header (column
   names and types) stays at the top, the row numbers (input positions from
-  0, `row_numbers` of the reads) at the left, and the corner shows the
-  number of rows: `<rows> rows`, or `<rows of the view> of <rows> rows`
+  0, `row_numbers` of the reads; blank until the values of the row arrive,
+  and the positions in a table without columns) at the left, and the corner
+  shows the number of rows: `<rows> rows`, or `<rows of the view> of <rows> rows`
   while a filter is in use.
 - It reads the rows and columns in view widened by 1,000 rows above and
   below and 50 columns on each side (only the range in view, with no read-ahead,
