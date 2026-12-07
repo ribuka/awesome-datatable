@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import socket
 import threading
 import time
 from collections.abc import Iterator
@@ -24,6 +23,7 @@ from large_demo_app import (
     wide_frame,
 )
 from playwright.sync_api import ConsoleMessage, Error, Page, Route
+from server_port import listening_socket
 from starlette.applications import Starlette
 
 from awesome_datatable import TableConfig
@@ -61,7 +61,7 @@ def _serve(app: Starlette) -> Iterator[str]:
     """Serve an app with uvicorn in a background thread.
 
     The listening socket is bound before the server starts, so the port is
-    reserved without a race.
+    reserved without a race, and its port is one browsers connect to.
 
     Parameters
     ----------
@@ -73,8 +73,7 @@ def _serve(app: Starlette) -> Iterator[str]:
     str
         Base URL of the running server; the server stops on exit.
     """
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.bind(("127.0.0.1", 0))
+    sock = listening_socket()
     port = sock.getsockname()[1]
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]})
