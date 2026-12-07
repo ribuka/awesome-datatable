@@ -35,7 +35,8 @@ class TableView:
     row_keys : list[str]
         Key of each row in ``rows`` as text: ``key_text`` for a selectable
         table, so that it matches the selection, and ``str`` of the value
-        otherwise, so that any key type (binary, for example) can be shown.
+        otherwise, so that any key type (binary, for example) can be shown;
+        empty for a table without a key.
     matching_keys : list[str]
         Keys of every row matching the filters, on all pages, as text; empty
         for a table that is not selectable.
@@ -80,7 +81,8 @@ def key_text(config: TableConfig) -> pl.Expr:
     Parameters
     ----------
     config : TableConfig
-        Table settings naming the key column.
+        Table settings naming the key column; ``config.key`` is not
+        ``None``.
 
     Returns
     -------
@@ -88,6 +90,31 @@ def key_text(config: TableConfig) -> pl.Expr:
         The key column cast to ``pl.String``.
     """
     return pl.col(config.key).cast(pl.String)
+
+
+def row_keys(rows: pl.DataFrame, config: TableConfig) -> list[str]:
+    """Return the key of each shown row as text (``TableView.row_keys``).
+
+    Parameters
+    ----------
+    rows : pl.DataFrame
+        Rows of the shown page.
+    config : TableConfig
+        Table settings.
+
+    Returns
+    -------
+    list[str]
+        ``key_text`` of each row for a selectable table, so that it matches
+        the selection, ``str`` of each key value for a table without
+        selection, and an empty list for a table without a key, whose key
+        column is never read.
+    """
+    if config.key is None:
+        return []
+    if config.selectable:
+        return rows.select(key_text(config)).to_series().to_list()
+    return [str(value) for value in rows.get_column(config.key).to_list()]
 
 
 def search_terms(text: str) -> list[str]:
@@ -400,11 +427,7 @@ def apply_state(
         page=page,
         page_size=page_size,
         rows=rows.to_dicts(),
-        row_keys=(
-            rows.select(key_text(config)).to_series().to_list()
-            if config.selectable
-            else [str(value) for value in rows.get_column(config.key).to_list()]
-        ),
+        row_keys=row_keys(rows, config),
         matching_keys=matching_keys,
         options=summary.options,
         counts=summary.counts,

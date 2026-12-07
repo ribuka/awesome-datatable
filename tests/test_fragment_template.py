@@ -301,6 +301,19 @@ def test_fragment_of_a_plain_table_has_no_selection_state(fragment: Render, fram
     assert [cell.text for cell in page.select("td.dt-pinned")] == ["k1", "k2", "k3", "k4"]
 
 
+def test_fragment_of_a_table_without_a_key_has_no_row_keys(fragment: Render) -> None:
+    """No row of a table without a key has ``data-dt-key``, and every cell is shown."""
+    frame = pl.DataFrame({"name": ["b", "a"], "n": [2, 1]})
+    config = TableConfig(table_id="p", columns=(ColumnConfig("name"), ColumnConfig("n")), url="/p")
+    view = apply_state(frame, TableState(), config)
+
+    page = fragment(config, view)
+
+    rows = page.select("tbody tr")
+    assert len(rows) == frame.height
+    assert all("data-dt-key" not in row for row in rows)
+    assert [[cell.text for cell in row.select("td")] for row in rows] == [["b", "2"], ["a", "1"]]
+
 def test_fragment_pins_the_checkbox_and_first_columns(
     fragment: Render, config: TableConfig, frame: pl.DataFrame
 ) -> None:

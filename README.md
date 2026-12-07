@@ -148,7 +148,7 @@ tests import them.
    ```python
    config = TableConfig(
        table_id="files",              # container id, parameter prefix "files."
-       key="stem",                    # row key; selections hold it as text
+       key="stem",                    # row key; selections hold it as text (needed only with selectable=True)
        columns=(
            ColumnConfig("stem", label="file", filter="text", frame_order=True,
                         title_column="path"),
@@ -599,6 +599,8 @@ header checkbox's matching keys, the export, and anything else built on
   row checkboxes, the header checkbox, and the selection alike, so keys of any
   type match; give the initial selection in the same form. A table without
   selection does not cast its keys (`data-dt-key` is `str()` of the value).
+  A table without selection may leave out `key`; its rows then have no
+  `data-dt-key`.
   The header checkbox selects or clears every row matching the applied
   filters (not a draft in a column menu) and shows all / some / none. A
   click anywhere in its cell toggles it once; while it is disabled (past the
@@ -671,7 +673,7 @@ container, so several tables can share a page.
 | `.dt-check`, `[data-dt-check-all]`, `[data-dt-row-check]` | Selection checkboxes. |
 | `.dt-pinned` | Cells of the checkbox column and the first column; the checkbox column (`.dt-check`) is always pinned at the left, the first column while the container has `data-dt-pinned`. |
 | `.dt-limit[data-dt-limit]` | Notice that the selection limit is reached (`hidden` below it). |
-| `tr[data-dt-key]` | Row with its key. |
+| `tr[data-dt-key]` | Row with its key (only when `key` is set). |
 | `.dt-footer` | Footer under the table. |
 | `.dt-shape[data-dt-shape]`, `[data-dt-column-count]` | "N rows, M columns", and M (the shown columns). |
 | `.dt-selection-state`, `.dt-selected-count[data-dt-selected-count]`, `[data-dt-clear]` | Selection count and the Clear button (selectable tables). |

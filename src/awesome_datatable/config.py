@@ -91,8 +91,9 @@ class TableConfig:
         Id of the table's container element. It also names the table's query
         parameters (``<table_id>.<name>``) and element ids, so several tables
         can share a page.
-    key : str
+    key : str | None, default None
         Frame column identifying a row; selections hold its values as text.
+        A selectable table needs it; with ``None`` the rows have no key.
     columns : tuple[ColumnConfig, ...]
         Shown columns, in display order.
     url : str
@@ -163,7 +164,7 @@ class TableConfig:
     """
 
     table_id: str
-    key: str
+    key: str | None = None
     columns: tuple[ColumnConfig, ...]
     url: str
     method: RequestMethod = "get"
@@ -192,8 +193,8 @@ class TableConfig:
         ------
         ValueError
             If the method is unknown, the page size or an offered page size
-            is not positive, a column name repeats, the
-            default sort column is not a sortable column, or the selection
+            is not positive, a column name repeats, a selectable table has no
+            key, the default sort column is not a sortable column, or the selection
             limit is not a positive integer or is set on a table without
             selection.
         """
@@ -208,6 +209,8 @@ class TableConfig:
             raise ValueError(f"column names must be unique: {names}")
         if self.default_sort is not None and self.default_sort not in self.sortable_columns:
             raise ValueError(f"default_sort is not a sortable column: {self.default_sort!r}")
+        if self.selectable and self.key is None:
+            raise ValueError("a selectable table needs a key")
         if self.max_selected is not None:
             if isinstance(self.max_selected, bool) or not isinstance(self.max_selected, int):
                 raise ValueError(f"max_selected must be an integer: {self.max_selected!r}")

@@ -18,6 +18,7 @@ from awesome_datatable import (
     summarize_table,
 )
 from awesome_datatable.counts import count_values
+from awesome_datatable.pagination import Page
 from awesome_datatable.query import (
     absolute_sortable,
     filter_expression,
@@ -505,6 +506,27 @@ def test_apply_state_shows_binary_keys_of_a_table_without_selection() -> None:
     assert view.row_keys == [str(b"\xff"), str(b"\xfe")]
 
 
+
+@pytest.mark.parametrize(
+    ("state", "rows"),
+    [
+        (TableState(), [{"name": "b", "n": 2}, {"name": "a", "n": 1}]),
+        (TableState(sort_by="n"), [{"name": "a", "n": 1}, {"name": "b", "n": 2}]),
+    ],
+)
+def test_apply_state_shows_a_table_without_a_key(state: TableState, rows: list[dict[str, object]]) -> None:
+    """A table without a key shows a frame without a key column and has no row keys."""
+    frame = pl.DataFrame({"name": ["b", "a"], "n": [2, 1]})
+    config = TableConfig(
+        table_id="p", columns=(ColumnConfig("name"), ColumnConfig("n", filter="number")), url="/p"
+    )
+
+    view = apply_state(frame, state, config)
+
+    assert view.rows == rows
+    assert view.page == Page(number=1, count=1, total=2, start=1, end=2)
+    assert view.row_keys == []
+    assert view.matching_keys == []
 INT64_MIN = -(2**63)
 UINT64_MAX = 2**64 - 1
 

@@ -209,6 +209,20 @@ def test_selected_export_matches_keys_as_text(frame: pl.DataFrame) -> None:
     assert rows["key"].to_list() == [10, 30]
 
 
+def test_export_of_a_table_without_a_key_takes_the_filtered_rows_only() -> None:
+    """A table without a key exports its filtered rows; its selected rows are a ``ValueError``."""
+    frame = pl.DataFrame({"name": ["b", "a", "c"], "n": [2, 1, 3], "note": ["x", "y", "z"]})
+    config = TableConfig(
+        table_id="p", columns=(ColumnConfig("name"), ColumnConfig("n", filter="number")), url="/p"
+    )
+    state = TableState(sort_by="n", ranges={"n": (2, None)})
+
+    rows = export_rows(frame, ExportRequest("csv", "filtered", state), config)
+
+    assert rows.to_dicts() == [{"name": "b", "n": 2}, {"name": "c", "n": 3}]
+    with pytest.raises(ValueError, match="a table without a key has no selected rows"):
+        export_rows(frame, ExportRequest("csv", "selected", TableState(), ("x",)), config)
+
 def test_export_writes_the_shown_columns_in_display_order(frame: pl.DataFrame) -> None:
     """Columns not shown in the table, such as a tooltip column, are left out."""
     config = TableConfig(

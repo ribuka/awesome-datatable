@@ -62,3 +62,16 @@ def test_table_config_names_its_choice_columns_in_order() -> None:
     )
 
     assert config.choice_columns == ["grade", "lot"]
+
+
+def test_table_config_without_selection_needs_no_key() -> None:
+    """A table without selection is made without ``key``, which defaults to ``None``."""
+    config = TableConfig(table_id="p", columns=(ColumnConfig("name"),), url="/p")
+
+    assert config.key is None
+
+
+def test_selectable_table_config_needs_a_key() -> None:
+    """A selectable table without ``key`` is a ``ValueError``."""
+    with pytest.raises(ValueError, match="a selectable table needs a key"):
+        TableConfig(table_id="p", columns=(ColumnConfig("name"),), url="/p", selectable=True)

@@ -462,8 +462,8 @@
 {% macro _body(config, view, selected, full) -%}
 <tbody data-dt-part="rows">
     {% for row in view.rows %}
-      {% set key = view.row_keys[loop.index0] %}
-      <tr data-dt-key="{{ key }}">
+      {% set key = view.row_keys[loop.index0] if config.key is not none else none %}
+      <tr{% if config.key is not none %} data-dt-key="{{ key }}"{% endif %}>
         {% if config.selectable %}
           <td class="dt-check dt-pinned"><input type="checkbox" value="{{ key }}" aria-label="Select {{ key }}" data-dt-row-check {% if key in selected %}checked{% elif full %}disabled{% endif %}></td>
         {% endif %}

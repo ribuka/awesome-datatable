@@ -195,11 +195,19 @@ def export_rows(
         of every selected row, also those that the filters hide. Rows are in
         the table's sort order (``sort_frame``); selected keys missing from
         the frame are skipped.
+
+    Raises
+    ------
+    ValueError
+        If the selected rows of a table without a key are asked for;
+        ``parse_export`` never returns such a request.
     """
     lazy = frame.lazy()
     if request.rows == "filtered":
         rows = matching_rows(lazy, request.state, config)
     else:
+        if config.key is None:
+            raise ValueError("a table without a key has no selected rows")
         unfiltered = TableState(
             sort_by=request.state.sort_by,
             descending=request.state.descending,
