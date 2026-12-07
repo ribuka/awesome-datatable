@@ -1,8 +1,10 @@
 /* Data tables. Every class starts with `dt-`. The look comes from the
-   `--dt-*` variables below; a page overrides them on `.dt-root` (or an
-   ancestor). The defaults follow the system color scheme; `data-dt-theme`
-   ("light" or "dark") on the container or an ancestor fixes one. The default
-   rules use :where() so that any override wins. */
+   `--dt-*` variables below; a page overrides them on `.dt-root` itself
+   (the defaults are declared on `.dt-root`, so a value set on an ancestor
+   is not inherited). The defaults follow the system color scheme;
+   `data-dt-theme` ("light" or "dark") on the container or an ancestor fixes
+   one. The default rules use :where() so that any override on `.dt-root`
+   wins. */
 :where(.dt-root) {
   --dt-fg: #1f2328;
   --dt-muted: #5f6b7a;
