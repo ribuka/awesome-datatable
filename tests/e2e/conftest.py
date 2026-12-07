@@ -18,6 +18,7 @@ from large_demo_app import (
     no_columns_frame,
     no_rows_frame,
     tall_frame,
+    ten_columns_frame,
     very_wide_frame,
     wide_frame,
 )
@@ -140,8 +141,9 @@ def large_reader(
     The closest ``large_table`` marker chooses the table, such as
     ``@pytest.mark.large_table("wide")``: ``"tall"`` (the default) and
     ``"wide"`` are Parquet files, ``"no_rows"`` (0 rows by 3 columns),
-    ``"no_columns"`` (3 rows by 0 columns), and ``"very_wide"`` (1 row by
-    100,000 columns) are lazy frames.
+    ``"no_columns"`` (3 rows by 0 columns), ``"very_wide"`` (1 row by
+    100,000 columns), and ``"ten_columns"`` (3 rows by 10 columns) are lazy
+    frames.
 
     Parameters
     ----------
@@ -163,7 +165,12 @@ def large_reader(
     cache_dir.mkdir()
     if kind in large_parquet_files:
         return LargeTableReader([large_parquet_files[kind]], cache_dir=cache_dir)
-    frames = {"no_rows": no_rows_frame, "no_columns": no_columns_frame, "very_wide": very_wide_frame}
+    frames = {
+        "no_rows": no_rows_frame,
+        "no_columns": no_columns_frame,
+        "very_wide": very_wide_frame,
+        "ten_columns": ten_columns_frame,
+    }
     return LargeTableReader(frames[kind](), cache_dir=cache_dir, cache_key=kind)
 
 

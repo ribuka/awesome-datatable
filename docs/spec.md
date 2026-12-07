@@ -257,9 +257,10 @@ JSON で受ける。部品が dataclass との変換を持つ。
 
 **入口とハンドル**
 
-- `export function mountColumnIndex(root, table, options)` がハンドル `{setJumpable, jumpable, destroy}` を返す。`table` は `mountLargeTable` のハンドル（無いと `TypeError`）。
+- `export function mountColumnIndex(root, table, options)` がハンドル `{setJumpable, jumpable, setShown, destroy}` を返す。`table` は `mountLargeTable` のハンドル（無いと `TypeError`）。
 - [auto] `column_index.js` は `large_table.js` を import しない。受け取ったハンドルの `ready`（列の一覧）と `scrollToColumn`（移動）だけを使う。
   - 理由：自分の列リストを使うアプリ（ddviz は使ってよい）は列の索引を読まずに済み、表とはハンドルだけでつながる。
+- 2-4 の後（#60）、ハンドルに `setShown(positions)` を、`options` に `describe` を足した（下の「アプリが足すもの（#60）」）。
 - `setJumpable(on)` は、今出ている項目の `title` をすぐ書き換え、その後の検索やスクロールで作り直す項目にも同じ規則で付ける。`destroy()` はイベントと `ResizeObserver` を外し、`root` を空にし、部品が付けたクラスを外す。
 - `root` のクラスは `dt-root dt-large-column-index`。CSS の変数の既定値は `:where(.dt-root.dt-large, .dt-root.dt-large-column-index)` に置き、表と同じ値を使う。
 - `table.ready` が拒否されたら（`AbortError` 以外）、`.dt-large-index-status`（`role="status"`）に `Failed to load the columns.` を出し、`console.error` を出す。
@@ -276,6 +277,21 @@ JSON で受ける。部品が dataclass との変換を持つ。
   - 空白は Python の `str.split()` と同じ文字（`str.isspace()` が真の文字）で、JS の `\s` は使わない。`\s` は U+001C〜U+001F と U+0085 を含まず、U+FEFF を含むので、語の分け方が `search_terms` とずれる（PR #47 のレビューの指摘。`test_search_splits_at_the_whitespace_of_python` が確かめる）。
 - 移動できる間だけ、一覧に `dt-large-index-jumpable` を付けて項目のカーソルを `pointer`（とホバーの背景）にし、項目の `title` を `<列名> (<型>)` の後に改行して `Click to scroll the table to this column` を足したものにする。ふだんは既定のカーソルで、`title` は `<列名> (<型>)` だけ。
 - [auto] 部品の文言は英語（`Search columns`、`Click to scroll the table to this column`、`<n> of <total> columns`、`Failed to load the columns.`）。理由：今の表の文言（`Filter by`、`Apply` など）と同じく英語にそろえる。ddviz の日本語の文言は ddviz の列リストの側。
+
+**アプリが足すもの（#60）**
+
+ribuka/ddviz の Viewer が、列の索引の上の「足した列だけ表示」のチェックボックスと、足した列の右クリックのメニューを置くために足した（ribuka/ddviz#577）。
+
+- 右クリックのメニュー：部品は作らず、アプリが `contextmenu` を受ける。表の見出しにも列の索引にも `contextmenu` のリスナーを付けず、既定の動きは変えない。（ユーザー判断）
+  - 理由：メニューの中身はアプリごとに違う。
+- `setShown(positions | null)`：`positions` は表示する列の位置（`TableInfo.columns` の添え字）の配列か `Set`（反復できるもの。値は `Number` にする）。null（既定）ですべて。検索の絞り込みとは AND で、順は入力の列の順のまま。件数は `<絞った後の数> of <全部の列の数> columns`。呼ぶと絞り直して一覧を先頭に戻す。反復できないもの（文字列も）は `TypeError`。
+  - [auto] 列の一覧が届く前に呼んでもよく、届いたときの最初の絞り込みに使う。理由：アプリは `mountColumnIndex` のすぐ後に呼ぶことが多く、`ready` を待たせる理由が無い。
+  - 範囲の外の位置は、どの列にも当たらないだけで、誤りにしない。
+- `options.describe(column, position) -> string | null`：返した文を項目の `title` の `<列名> (<型>)` の次の行（跳べる旨の行の前）に足す。null・`undefined`・空の文字列なら足さない（今と同じ）。項目を描くたびに呼ぶ。関数でないものを渡すと `TypeError`。
+  - [auto] 文を変えたいときの専用の再描画の入口は持たない。理由：Issue に無く、`setShown` や検索・スクロールで描き直すたびに呼ぶので、足した列の組が変わるとき（`setShown` を呼ぶとき）には新しい文になる。
+- [auto] 列の位置の公開の属性は `data-column`（見出しのボタンの今の属性と同じ名前で揃える）。表の見出しのセル（`.dt-large-colhead`）と列の索引の項目（`.dt-large-index-item`）に付け、README.md にアプリが読んでよい属性として書く。見出しのボタン（`.dt-large-menu-button`）の `data-column` は今のまま。
+  - 索引の項目の中の都合で付けていた `data-position` は `data-column` に置き換えた（0.x で互換は持たない。AGENTS.md）。
+- 検査：E2E（`tests/e2e/test_large_column_index.py`）。10 列の表（`tests/e2e/conftest.py` の `large_table("ten_columns")`。3 行 × 10 列、列名は `zero`〜`nine`）で `setShown([1, 3, 5])` → 3 項目、検索で 1 つ、`setShown(null)` で 10 項目と件数、`Set` も受けること、列が届く前の `setShown`、`describe` の文が `title` に出ること。横長の表で、横にスクロールした後の見出しのセルと、検索で絞った後の索引の項目の `data-column` がその列の添え字であること。
 
 **移動と強調（表の側）**
 

@@ -60,6 +60,10 @@ WIDE_COLUMNS = 2_000
 TALL_KINDS = 8
 # Columns of the very wide demo table (one row), for the column index.
 VERY_WIDE_COLUMNS = 100_000
+# Names of the columns of the ten-column demo table: words that a search can
+# tell apart (no name holds another).
+TEN_COLUMN_NAMES = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+TEN_COLUMNS = len(TEN_COLUMN_NAMES)
 
 PAGE = f"""<!doctype html>
 <html lang="en">
@@ -207,6 +211,18 @@ def no_columns_frame() -> pl.LazyFrame:
         Three rows without columns.
     """
     return pl.DataFrame(height=3).lazy()
+
+
+def ten_columns_frame() -> pl.LazyFrame:
+    """Return a table of 3 rows by ``TEN_COLUMNS`` columns, for narrowing the column index.
+
+    Returns
+    -------
+    pl.LazyFrame
+        Columns named by the words ``TEN_COLUMN_NAMES`` (int64), each
+        holding its position on every row.
+    """
+    return pl.LazyFrame({name: [position] * 3 for position, name in enumerate(TEN_COLUMN_NAMES)})
 
 
 def _reader(request: Request) -> LargeTableReader:

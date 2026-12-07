@@ -828,6 +828,7 @@ export function mountLargeTable(root, options) {
         viewState.sort?.column === column.name ? (viewState.sort.descending ? "descending" : "ascending") : "";
       item.element.style.left = left(k);
       setAttribute(item.element, "aria-colindex", String(c0 + k + 2));
+      setAttribute(item.element, "data-column", String(c0 + k));
       setAttribute(item.element, "title", column.name);
       setAttribute(item.element, "aria-sort", direction === "" ? null : direction);
       item.element.classList.toggle("dt-large-jump", c0 + k === jumpColumn);

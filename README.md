@@ -1071,7 +1071,7 @@ Elements and classes of the large table:
 | `.dt-large-spacer` | Size of the whole table (at most 8,000,000 pixels each way). |
 | `.dt-large-grid` | The cells in view (`role="grid"`, `aria-rowcount` = rows + 1, `aria-colcount` = columns + 1), held in the box while it scrolls. |
 | `.dt-large-row` | A line (`role="row"`, `aria-rowindex`: 1 for the header, the row's position + 2 for a row). |
-| `.dt-large-head`, `.dt-large-corner`, `.dt-large-colhead` | Header line, its corner with the number of rows, and a column's header (`role="columnheader"`, `aria-colindex`: 1 for the corner, the column's position + 2). |
+| `.dt-large-head`, `.dt-large-corner`, `.dt-large-colhead` | Header line, its corner with the number of rows, and a column's header (`role="columnheader"`, `aria-colindex`: 1 for the corner, the column's position + 2; `data-column`: the column's position). |
 | `.dt-large-name`, `.dt-large-type` | Column name and type in a header (the number and `rows` in the corner). |
 | `.dt-large-index` | Row number (`role="rowheader"`, `aria-colindex="1"`). |
 | `.dt-large-cell` | A value (`role="gridcell"`, `aria-colindex`), on one line with an ellipsis and its whole text in `title`. |
@@ -1152,8 +1152,12 @@ empty element with the table's handle:
     statsUrl: "/large/stats",
     cancelUrl: "/large/cancel",
   });
-  const index = mountColumnIndex(document.getElementById("index"), table, { jumpable: true });
+  const index = mountColumnIndex(document.getElementById("index"), table, {
+    jumpable: true,
+    describe: (column, position) => null, // e.g. the expression of an added column
+  });
   index.setJumpable(false); // e.g. jump only while the table fills the screen
+  index.setShown([1, 3, 5]); // e.g. only the added columns; null lists every column
 </script>
 ```
 
@@ -1177,6 +1181,18 @@ empty element with the table's handle:
   double click for it.
 - The application decides when the index is jumpable: `options.jumpable`
   (default `true`) at first, then `setJumpable(on)`.
+- `setShown(positions)` keeps only the columns at the given positions
+  (indices of `TableInfo.columns`, an array or a `Set`), such as the columns
+  the application added; `null` (the default) keeps every column. It
+  combines with the search (a column must pass both), keeps the input's
+  order, and the count reads `<n> of <total> columns` with `<n>` the columns
+  left and `<total>` every column of the table. It can be called before the
+  columns arrive.
+- `options.describe(column, position)` returns a text to add to an item's
+  `title`, on the line after its name and type (and before the jump hint),
+  such as the expression of an added column; `null`, `undefined`, or an
+  empty string adds nothing. `column` is the entry of `TableInfo.columns`
+  (`name`, `type`). It is called each time an item is drawn.
 - `Failed to load the columns.` shows when the table's `ready` is rejected.
 
 The handle that `mountColumnIndex` returns:
@@ -1185,6 +1201,7 @@ The handle that `mountColumnIndex` returns:
 | --- | --- |
 | `setJumpable(on)` | Turns the jump by a click on or off; the items drawn get their new `title` at once. |
 | `jumpable()` | Whether a click jumps now. |
+| `setShown(positions)` | Keeps only the columns at `positions` (an array or a `Set` of indices of `TableInfo.columns`), together with the search; `null` keeps every column. The list goes back to its top. |
 | `destroy()` | Stops listening and empties the element. |
 
 Elements and classes of the column index:
@@ -1196,8 +1213,27 @@ Elements and classes of the column index:
 | `.dt-large-index-count` | `<n> of <total> columns`. |
 | `.dt-large-index-status` | `role="status"`: `Failed to load the columns.`; empty otherwise. |
 | `.dt-large-index-list` | The scrolled list (`role="list"`, as high as `--dt-max-height` at most); `.dt-large-index-jumpable` while a click jumps (a pointer cursor on the items). |
-| `.dt-large-index-item` | A column (`role="listitem"`, as high as `--dt-large-row-height`) with `.dt-large-index-name` and `.dt-large-index-type`; `title` is `<name> (<type>)`, followed by a line `Click to scroll the table to this column` while a click jumps. |
+| `.dt-large-index-item` | A column (`role="listitem"`, as high as `--dt-large-row-height`, `data-column`: the column's position) with `.dt-large-index-name` and `.dt-large-index-type`; `title` is `<name> (<type>)`, followed by a line with the text of `describe` when it returns one, and by a line `Click to scroll the table to this column` while a click jumps. |
 | `.dt-large-index-probe` | A hidden element sized by `--dt-large-row-height`, which the script measures. |
+
+The column's position, for the application's own handling of an event
+(such as a menu on `contextmenu`), is `data-column` (the index of the column
+in `TableInfo.columns`) on a column's header cell (`.dt-large-colhead`), on
+its menu button (`.dt-large-menu-button`), and on an item of the column
+index (`.dt-large-index-item`). Applications may read these attributes:
+
+```js
+document.addEventListener("contextmenu", (event) => {
+  const cell = event.target.closest(".dt-large-colhead, .dt-large-index-item");
+  if (cell !== null) {
+    event.preventDefault();
+    openMyMenu(Number(cell.dataset.column), event.clientX, event.clientY);
+  }
+});
+```
+
+Neither the table nor the column index makes a context menu or listens to
+`contextmenu`; the browser's default stays until the application prevents it.
 
 ### Routes of an application
 
