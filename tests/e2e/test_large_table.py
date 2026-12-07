@@ -232,6 +232,27 @@ def test_wide_table_scrolls_to_a_column(page: Page, large_server_url: str) -> No
     assert rows * columns < WIDE_COLUMNS * rows / 50
 
 
+def test_row_numbers_are_blank_until_the_values_arrive(
+    page: Page, large_server_url: str, held_routes: list[Route]
+) -> None:
+    """Without a view, the row numbers of rows not yet read are blank, then ``row_numbers``."""
+    _open(page, large_server_url)
+    expect(_cell(page, 0, 0)).to_have_text("0")
+    page.route(f"**{READ_URL}", lambda route: held_routes.append(route))
+
+    page.evaluate("() => window.largeTable.scrollToRow(500000)")
+
+    _wait_for(page, lambda: len(held_routes) == 1)
+    assert _top_row(page) == 500000
+    numbers = _data_rows(page).locator('[role="rowheader"]')
+    count = numbers.count()
+    assert count > 0
+    assert numbers.all_text_contents() == [""] * count
+    held_routes[0].fallback()
+    expect(_cell(page, 500000, 0)).to_have_text("500000")
+    assert numbers.all_text_contents() == [str(500000 + k) for k in range(count)]
+
+
 def test_stale_response_is_dropped_and_its_read_cancelled(
     page: Page, large_server_url: str, held_routes: list[Route]
 ) -> None:
