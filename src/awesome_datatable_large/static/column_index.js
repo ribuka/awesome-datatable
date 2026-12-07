@@ -8,6 +8,7 @@
  *   const table = mountLargeTable(tableElement, { infoUrl, readUrl, cancelUrl });
  *   const index = mountColumnIndex(indexElement, table, { jumpable: true });
  *   index.setJumpable(false);
+ *   index.setShown([1, 3, 5]); // only these columns; null for all
  *
  * It does not import large_table.js: it uses only the handle it is given
  * (`ready` for the columns, `scrollToColumn` for the jump), so an
@@ -34,6 +35,17 @@
  *   are not in the same order, and drops a stale answer. Here the index is
  *   in the input's order and a column's position is its index in
  *   `TableInfo.columns`, so the jump is synchronous and asks nothing.
+ *
+ * What an application adds around it (docs/spec.md, "列の索引（2-4）"):
+ *
+ * - `setShown(positions)` narrows the list to a set of columns the
+ *   application chose (such as the columns it added), together with the
+ *   search; `options.describe(column, position)` adds a line to an item's
+ *   `title` (such as an added column's expression).
+ * - Each item and each header cell of the table has `data-column`, the
+ *   column's position, which the application reads from the element of an
+ *   event (a `contextmenu` for its own menu). The index makes no menu and
+ *   leaves the default of `contextmenu` alone.
  */
 
 const LOG_PREFIX = "awesome-datatable-large:";
@@ -82,21 +94,35 @@ function searchTerms(text) {
  *   `dt-large-column-index`.
  * @param {{ready: Promise<object>, scrollToColumn: Function}} table Handle
  *   returned by `mountLargeTable`.
- * @param {{jumpable?: boolean}} [options] `jumpable`: whether a click on an
- *   item scrolls the table at first (default `true`).
+ * @param {{
+ *   jumpable?: boolean,
+ *   describe?: (column: {name: string, type: string}, position: number) => (string | null),
+ * }} [options] `jumpable`: whether a click on an item scrolls the table at
+ *   first (default `true`). `describe`: returns the text added to an item's
+ *   `title` on the line after its name and type, or null (or an empty
+ *   string) for none; called each time an item is drawn.
  * @returns {{
  *   setJumpable: (on: boolean) => void,
  *   jumpable: () => boolean,
+ *   setShown: (positions: Iterable<number> | null) => void,
  *   destroy: () => void,
  * }} Handle of the index: `setJumpable` turns the jump on or off,
- *   `jumpable` returns whether it is on, and `destroy` stops listening and
- *   empties `root`.
+ *   `jumpable` returns whether it is on, `setShown` keeps only the columns
+ *   at the given positions (indices of `TableInfo.columns`, an array or a
+ *   Set; null for every column) together with the search, and `destroy`
+ *   stops listening and empties `root`.
  */
 export function mountColumnIndex(root, table, options = {}) {
   if (table === null || typeof table !== "object" || typeof table.scrollToColumn !== "function") {
     throw new TypeError("mountColumnIndex: table must be the handle of mountLargeTable");
   }
   let canJump = Boolean(options?.jumpable ?? true);
+  const describe = options?.describe ?? null;
+  if (describe !== null && typeof describe !== "function") {
+    throw new TypeError("mountColumnIndex: options.describe must be a function");
+  }
+  // Positions the application keeps with `setShown`; null for every column.
+  let allowed = null;
 
   const addedClasses = ["dt-root", "dt-large-column-index"].filter((name) => !root.classList.contains(name));
   root.classList.add(...addedClasses);
@@ -121,17 +147,27 @@ export function mountColumnIndex(root, table, options = {}) {
   // The columns of `TableInfo` and their names in lowercase, once received.
   let columns = null;
   let lowerNames = [];
-  // Positions of the columns the search keeps, in the input's order.
+  // Positions of the columns `setShown` and the search keep, in the input's order.
   let shown = [];
   let itemHeight = 1;
   let needsMeasure = true;
   let frame = 0;
   let destroyed = false;
 
-  /** Return an item's title: its name and type, and the hint while jumpable. */
-  function title(column) {
-    const text = `${column.name} (${column.type})`;
-    return canJump ? `${text}\n${JUMP_HINT}` : text;
+  /**
+   * Return an item's title: its name and type, the application's description,
+   * and the hint while jumpable, each on its own line.
+   */
+  function title(column, position) {
+    const lines = [`${column.name} (${column.type})`];
+    const description = describe === null ? null : describe(column, position);
+    if (description !== null && description !== undefined && description !== "") {
+      lines.push(String(description));
+    }
+    if (canJump) {
+      lines.push(JUMP_HINT);
+    }
+    return lines.join("\n");
   }
 
   /** Read the height of an item from `--dt-large-row-height`. */
@@ -166,14 +202,17 @@ export function mountColumnIndex(root, table, options = {}) {
       const position = shown[first + k];
       const column = columns[position];
       item.element.style.transform = `translateY(${(first + k) * itemHeight}px)`;
-      item.element.dataset.position = String(position);
-      item.element.title = title(column);
+      item.element.dataset.column = String(position);
+      item.element.title = title(column, position);
       item.name.textContent = column.name;
       item.type.textContent = column.type;
     });
   }
 
-  /** Keep the columns whose names hold every word of the search, and draw. */
+  /**
+   * Keep the columns that `setShown` allows and whose names hold every word
+   * of the search, and draw.
+   */
   function filter() {
     if (columns === null) {
       return;
@@ -181,7 +220,7 @@ export function mountColumnIndex(root, table, options = {}) {
     const terms = searchTerms(search.value);
     shown = [];
     lowerNames.forEach((name, position) => {
-      if (terms.every((term) => name.includes(term))) {
+      if ((allowed === null || allowed.has(position)) && terms.every((term) => name.includes(term))) {
         shown.push(position);
       }
     });
@@ -199,7 +238,7 @@ export function mountColumnIndex(root, table, options = {}) {
     if (item === null || !list.contains(item)) {
       return;
     }
-    table.scrollToColumn(Number(item.dataset.position), { highlight: true });
+    table.scrollToColumn(Number(item.dataset.column), { highlight: true });
   }
 
   /** Measure again in the next frame when the root's size changes. */
@@ -244,11 +283,24 @@ export function mountColumnIndex(root, table, options = {}) {
       canJump = Boolean(on);
       list.classList.toggle("dt-large-index-jumpable", canJump);
       for (const item of items) {
-        item.element.title = title(columns[Number(item.element.dataset.position)]);
+        const position = Number(item.element.dataset.column);
+        item.element.title = title(columns[position], position);
       }
     },
     jumpable() {
       return canJump;
+    },
+    setShown(positions) {
+      if (positions === null || positions === undefined) {
+        allowed = null;
+      } else if (typeof positions[Symbol.iterator] === "function" && typeof positions !== "string") {
+        allowed = new Set(Array.from(positions, Number));
+      } else {
+        throw new TypeError("setShown: positions must be an array or a Set of positions, or null");
+      }
+      if (!destroyed) {
+        filter();
+      }
     },
     destroy() {
       if (destroyed) {

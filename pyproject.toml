@@ -43,7 +43,7 @@ addopts = ["-m", "not e2e", "--browser-channel", "chrome"]
 markers = [
     "e2e: browser tests of the data table in the demo app (run with `-m e2e`)",
     "table_config(**changes): TableConfig fields that the demo app's table of an E2E test replaces",
-    "large_table(kind): table of the large demo app of an E2E test (tall, wide, no_rows, or no_columns)",
+    "large_table(kind): table of the large demo app of an E2E test (tall, wide, no_rows, no_columns, very_wide, or ten_columns)",
 ]
 
 [tool.ruff.lint]

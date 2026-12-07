@@ -1,4 +1,4 @@
-"""Browser tests of the large table's column index: search, the jump by a click, and the highlight."""
+"""Browser tests of the large table's column index: search, narrowing, titles, positions, the jump by a click, and the highlight."""
 
 from __future__ import annotations
 
@@ -6,7 +6,14 @@ import json
 import re
 
 import pytest
-from large_demo_app import READ_URL, VERY_WIDE_COLUMNS, WIDE_COLUMNS
+from large_demo_app import (
+    LARGE_STATIC_URL,
+    READ_URL,
+    TEN_COLUMN_NAMES,
+    TEN_COLUMNS,
+    VERY_WIDE_COLUMNS,
+    WIDE_COLUMNS,
+)
 from playwright.sync_api import Locator, Page, Request, expect
 
 from awesome_datatable.query import search_terms
@@ -273,3 +280,117 @@ def test_destroy_empties_the_index(page: Page, large_server_url: str) -> None:
 
     expect(page.locator("#index")).to_be_empty()
     expect(page.locator("#index")).not_to_have_class(re.compile(r"\bdt-large-column-index\b"))
+
+
+def _remount(page: Page, options: str) -> None:
+    """Destroy the demo's column index and mount a new one with options written in JavaScript."""
+    page.evaluate(
+        f"""async () => {{
+            const {{ mountColumnIndex }} = await import("{LARGE_STATIC_URL}/column_index.js");
+            window.columnIndex.destroy();
+            window.columnIndex = mountColumnIndex(document.getElementById("index"), window.largeTable, {options});
+        }}"""
+    )
+
+
+@pytest.mark.large_table("ten_columns")
+def test_set_shown_narrows_the_index_together_with_the_search(page: Page, large_server_url: str) -> None:
+    """``setShown`` keeps only the columns at its positions, the search narrows them further, and null lists all."""
+    _open(page, large_server_url)
+    count = page.locator(".dt-large-index-count")
+    names = _items(page).locator(".dt-large-index-name")
+    expect(count).to_have_text(f"{TEN_COLUMNS} of {TEN_COLUMNS} columns")
+    expect(_items(page)).to_have_count(TEN_COLUMNS)
+
+    page.evaluate("() => window.columnIndex.setShown([1, 3, 5])")
+
+    expect(names).to_have_text(["one", "three", "five"])
+    expect(count).to_have_text(f"3 of {TEN_COLUMNS} columns")
+    assert _items(page).evaluate_all("items => items.map(item => item.dataset.column)") == ["1", "3", "5"]
+
+    _search(page).fill("thr")
+
+    expect(names).to_have_text(["three"])
+    expect(count).to_have_text(f"1 of {TEN_COLUMNS} columns")
+
+    _search(page).fill("")
+    expect(names).to_have_text(["one", "three", "five"])
+
+    page.evaluate("() => window.columnIndex.setShown(null)")
+
+    expect(_items(page)).to_have_count(TEN_COLUMNS)
+    expect(names).to_have_text(list(TEN_COLUMN_NAMES))
+    expect(count).to_have_text(f"{TEN_COLUMNS} of {TEN_COLUMNS} columns")
+
+    _search(page).fill("thr")
+    page.evaluate("() => window.columnIndex.setShown(new Set([7, 3]))")
+    expect(names).to_have_text(["three"])
+    page.evaluate("() => window.columnIndex.setShown(new Set([7]))")
+    expect(_items(page)).to_have_count(0)
+    expect(count).to_have_text(f"0 of {TEN_COLUMNS} columns")
+
+
+@pytest.mark.large_table("ten_columns")
+def test_set_shown_before_the_columns_arrive_applies_once_they_do(page: Page, large_server_url: str) -> None:
+    """``setShown`` called right after mounting, before the columns are read, narrows the first list."""
+    _open(page, large_server_url)
+
+    page.evaluate(
+        f"""async () => {{
+            const {{ mountColumnIndex }} = await import("{LARGE_STATIC_URL}/column_index.js");
+            window.columnIndex.destroy();
+            window.columnIndex = mountColumnIndex(document.getElementById("index"), window.largeTable);
+            window.columnIndex.setShown([2, 9]);
+        }}"""
+    )
+
+    expect(_items(page).locator(".dt-large-index-name")).to_have_text(["two", "nine"])
+    expect(page.locator(".dt-large-index-count")).to_have_text(f"2 of {TEN_COLUMNS} columns")
+
+
+@pytest.mark.large_table("ten_columns")
+def test_describe_adds_a_line_to_the_title(page: Page, large_server_url: str) -> None:
+    """The text of ``describe`` follows the name and type in the title, before the jump hint; null adds nothing."""
+    _open(page, large_server_url)
+
+    _remount(page, "{ describe: (column, position) => position === 1 ? `= ${column.name} * ${position + 1}` : null }")
+
+    expect(_item(page, "one")).to_have_attribute("title", f"one (i64)\n= one * 2\n{JUMP_HINT}")
+    expect(_item(page, "two")).to_have_attribute("title", f"two (i64)\n{JUMP_HINT}")
+
+    page.evaluate("() => window.columnIndex.setJumpable(false)")
+
+    expect(_item(page, "one")).to_have_attribute("title", "one (i64)\n= one * 2")
+    expect(_item(page, "two")).to_have_attribute("title", "two (i64)")
+
+
+@pytest.mark.large_table("wide")
+def test_header_cells_and_items_carry_the_column_position(page: Page, large_server_url: str) -> None:
+    """``data-column`` of a header cell after a horizontal scroll, and of an item after a search, is its position."""
+    _open(page, large_server_url)
+    box = _scroll_box(page)
+
+    box.evaluate("box => { box.scrollLeft = box.scrollWidth / 2; }")
+    _next_frames(page)
+
+    cells = page.locator('.dt-large-colhead[role="columnheader"]')
+    expect(cells.first).not_to_have_attribute("data-column", "0")
+    positions = cells.evaluate_all(
+        "cells => cells.map(cell => [cell.dataset.column, cell.getAttribute('aria-colindex'), cell.title])"
+    )
+    assert positions
+    for column, colindex, name in positions:
+        assert int(column) == int(colindex) - 2
+        assert WIDE_NAMES[int(column)] == name
+    assert int(positions[0][0]) > 0
+
+    _search(page).fill("c1500")
+
+    expect(_item(page, "c1500")).to_have_attribute("data-column", "1500")
+    _search(page).fill("c19 9")
+    items = _items(page).evaluate_all(
+        "items => items.map(item => [item.dataset.column, item.querySelector('.dt-large-index-name').textContent])"
+    )
+    assert items
+    for column, name in items:
+        assert WIDE_NAMES[int(column)] == name
