@@ -12,7 +12,7 @@ import json
 import os
 import secrets
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
@@ -59,6 +59,9 @@ CACHE_FORMAT = 1
 # Name of the row number column, and the prefix added while it collides with
 # a column used.
 ROW_NUMBER = "__row__"
+# Name of the column of the expression filter's result, and the prefix added
+# while it collides with a column of the table.
+EXPRESSION_RESULT = "__expression__"
 # Rows between two row numbers of a view that are still read as one slice of
 # the table (docs/spec.md, "並べ替えた順の読み出し（2-6）").
 SLICE_GAP = 1024
@@ -170,20 +173,21 @@ def runs(rows: Sequence[int], gap: int) -> list[tuple[int, int]]:
     return slices
 
 
-def _free_name(used: Sequence[str]) -> str:
-    """Return a name for the row numbers that no used column has.
+def _free_name(used: Sequence[str], name: str = ROW_NUMBER) -> str:
+    """Return a name for an added column that no used column has.
 
     Parameters
     ----------
     used : Sequence[str]
         Names of the columns in the same frame.
+    name : str
+        Name wanted: ``ROW_NUMBER`` for the row numbers.
 
     Returns
     -------
     str
-        ``ROW_NUMBER``, with ``_`` added in front while it is taken.
+        ``name``, with ``_`` added in front while it is taken.
     """
-    name = ROW_NUMBER
     while name in used:
         name = f"_{name}"
     return name
@@ -301,6 +305,12 @@ class LargeTableReader:
         a list of files has its key from the files themselves (their
         absolute paths, sizes, and modification times), so it must be
         ``None`` then.
+    compile_expression : Callable[[str], pl.Expr] or None
+        Function of the application that turns the text of a view's
+        expression filter (``ViewFilters.expression``) into a polars
+        expression, raising ``ValueError`` with a message for the user when
+        the text is not allowed. The reader never evaluates the text itself.
+        ``None`` rejects every view with an expression filter.
 
     Raises
     ------
@@ -323,6 +333,7 @@ class LargeTableReader:
         *,
         cache_dir: str | os.PathLike[str],
         cache_key: str | None = None,
+        compile_expression: Callable[[str], pl.Expr] | None = None,
     ) -> None:
         paths: list[str] | None = None
         if isinstance(source, pl.LazyFrame):
@@ -348,6 +359,7 @@ class LargeTableReader:
         self._paths = paths
         self._cache_dir = directory
         self._cache_key = cache_key
+        self._compile_expression = compile_expression
         schema = lazy.collect_schema()
         self._info = TableInfo(
             total_rows=lazy.select(pl.len()).collect().item(),
@@ -463,6 +475,58 @@ class LargeTableReader:
             nulls=dict(filters.nulls),  # type: ignore[arg-type]
         )
 
+    def expression_filter(self, view: View) -> pl.Expr | None:
+        """Return the polars expression of a view's expression filter, checked.
+
+        Parameters
+        ----------
+        view : View
+            Sort and filters of a request.
+
+        Returns
+        -------
+        pl.Expr or None
+            What ``compile_expression`` returns for ``view.filters.expression``,
+            or ``None`` when the view has no expression filter.
+
+        Raises
+        ------
+        ValueError
+            With a message for the user: ``"Expression filters are not
+            available."`` without ``compile_expression``; the message of the
+            ``ValueError`` that ``compile_expression`` raises; ``"The
+            expression filter cannot be used: <polars' message>"`` when
+            polars cannot evaluate the expression over the table's columns
+            (an unknown column, types that cannot be compared, and so on);
+            and ``"The expression filter must give true or false (it gives
+            <type>)."`` when it does not give one ``Boolean`` column.
+
+        Notes
+        -----
+        The expression is checked by evaluating it over an empty frame of
+        the table's schema, so the check reads no row.
+        """
+        text = view.filters.expression
+        if text is None:
+            return None
+        if self._compile_expression is None:
+            raise ValueError("Expression filters are not available.")
+        expression = self._compile_expression(text)
+        try:
+            schema = pl.LazyFrame(schema=self._schema).select(expression).collect().schema
+        except pl.exceptions.PolarsError as error:
+            lines = str(error).strip().splitlines()
+            message = lines[0] if lines else type(error).__name__
+            raise ValueError(f"The expression filter cannot be used: {message}") from error
+        dtypes = list(schema.values())
+        if len(dtypes) != 1:
+            given = f"{len(dtypes)} columns"
+        elif dtypes[0] != pl.Boolean:
+            given = dtype_label(dtypes[0])
+        else:
+            return expression
+        raise ValueError(f"The expression filter must give true or false (it gives {given}).")
+
     def cache_path(self, view: View) -> Path:
         """Return the file that holds, or will hold, the row numbers of a view.
 
@@ -475,7 +539,8 @@ class LargeTableReader:
         -------
         Path
             ``<cache_dir>/<SHA-256 in hex>.parquet``: the hash of the JSON
-            ``{"format", "source", "sort", "filters"}`` (keys sorted, no
+            ``{"format", "source", "sort", "filters"}`` (``filters`` holds
+            the text of the expression filter as it is; keys sorted, no
             spaces, UTF-8), where ``source`` is ``[[absolute path, size,
             st_mtime_ns], ...]`` of the files in their order, or the
             ``cache_key`` of a lazy frame.
@@ -522,17 +587,19 @@ class LargeTableReader:
         Raises
         ------
         ValueError
-            If the view does not fit the table (``table_state``).
+            If the view does not fit the table (``table_state``) or its
+            expression filter is rejected (``expression_filter``).
         Exception
             What polars raises while reading (a file that cannot be read,
             and so on).
         """
         state = self.table_state(request.view) if request.view else None
+        expression = self.expression_filter(request.view)
         running = _Running()
         with self._lock:
             self._running[request.seq] = running
         try:
-            response = self._read(request, state, running)
+            response = self._read(request, state, expression, running)
         except Exception:
             if self._settle(request.seq, running):
                 raise
@@ -542,7 +609,11 @@ class LargeTableReader:
         return response
 
     def _read(
-        self, request: ReadRequest, state: TableState | None, running: _Running
+        self,
+        request: ReadRequest,
+        state: TableState | None,
+        expression: pl.Expr | None,
+        running: _Running,
     ) -> ReadResponse | None:
         """Read the cells of a request, or return ``None`` once it is cancelled.
 
@@ -552,6 +623,8 @@ class LargeTableReader:
             The ranges and the view.
         state : TableState or None
             The view's filters, checked; ``None`` without a sort or filter.
+        expression : pl.Expr or None
+            The view's expression filter, checked; ``None`` without one.
         running : _Running
             The read, by which ``cancel`` stops its queries.
 
@@ -576,7 +649,7 @@ class LargeTableReader:
                     return None
                 cells = [_cell_texts(frames[0].get_column(name)) for name in names]
         else:
-            path = self._cache(request.view, state, running)
+            path = self._cache(request.view, state, expression, running)
             if path is None:
                 return None
             numbers = pl.scan_parquet(path)
@@ -671,7 +744,9 @@ class LargeTableReader:
         with self._cache_locks_lock:
             return self._cache_locks.setdefault(name, threading.Lock())
 
-    def _cache(self, view: View, state: TableState, running: _Running) -> Path | None:
+    def _cache(
+        self, view: View, state: TableState, expression: pl.Expr | None, running: _Running
+    ) -> Path | None:
         """Return the cache of a view's row numbers, making it if it is missing.
 
         Parameters
@@ -680,6 +755,8 @@ class LargeTableReader:
             A view that sorts or filters.
         state : TableState
             Its filters, checked.
+        expression : pl.Expr or None
+            Its expression filter, checked; ``None`` without one.
         running : _Running
             The request, by which ``cancel`` stops the making.
 
@@ -714,7 +791,7 @@ class LargeTableReader:
             if path.exists():
                 return path
             temporary = path.with_name(f"{path.stem}.{secrets.token_hex(8)}.tmp")
-            query = self._row_numbers(view, state).sink_parquet(
+            query = self._row_numbers(view, state, expression).sink_parquet(
                 temporary, compression="zstd", lazy=True
             )
             try:
@@ -732,7 +809,9 @@ class LargeTableReader:
         finally:
             lock.release()
 
-    def _row_numbers(self, view: View, state: TableState) -> pl.LazyFrame:
+    def _row_numbers(
+        self, view: View, state: TableState, expression: pl.Expr | None
+    ) -> pl.LazyFrame:
         """Return the query of a view's row numbers in the view's order.
 
         Parameters
@@ -741,6 +820,8 @@ class LargeTableReader:
             A view that sorts or filters.
         state : TableState
             Its filters, checked.
+        expression : pl.Expr or None
+            Its expression filter, checked; ``None`` without one.
 
         Returns
         -------
@@ -748,18 +829,37 @@ class LargeTableReader:
             One column of row numbers (``pl.UInt32``, or ``pl.UInt64`` for a
             table of 2**32 rows or more): the rows the filters keep
             (``filter_condition`` of the data table, without the search of
-            the whole table), sorted by the sort column with missing values
-            last and ties in the input's order.
+            the whole table, and the expression, with AND, so a row whose
+            expression is null is dropped), sorted by the sort column with
+            missing values last and ties in the input's order.
+
+        Notes
+        -----
+        Without an expression, only the columns that the sort and the
+        filters use are selected. The columns of an expression are not
+        known, so with one its result is added to every column of the input
+        as a column (named apart from all of them) before the row numbers,
+        so that the expression sees only the input's columns (``pl.all()``
+        among them) over every row, as polars' ``filter`` of the input
+        would; polars reads only the columns the query uses.
         """
-        used = list(
-            dict.fromkeys(
-                [*([] if view.sort is None else [view.sort.column]), *view.filters.columns()]
+        if expression is None:
+            used = list(
+                dict.fromkeys(
+                    [*([] if view.sort is None else [view.sort.column]), *view.filters.columns()]
+                )
             )
-        )
-        row = _free_name(used)
-        lazy = self._lazy.select(used).with_row_index(row)
+            row = _free_name(used)
+            lazy = self._lazy.select(used).with_row_index(row)
+        else:
+            result = _free_name(list(self._schema), EXPRESSION_RESULT)
+            row = _free_name([*self._schema, result])
+            lazy = self._lazy.with_columns(expression.alias(result)).with_row_index(row)
         if view.filters:
-            lazy = lazy.filter(filter_condition(state, [], self._schema))
+            condition = filter_condition(state, [], self._schema)
+            if expression is not None:
+                condition = condition & pl.col(result)
+            lazy = lazy.filter(condition)
         if view.sort is not None:
             lazy = lazy.sort(
                 view.sort.column,
@@ -847,9 +947,11 @@ class LargeTableReader:
         The summary does not depend on the filters, so each column is
         counted once in the reader's life: a later request for it returns
         the summary kept, and a request while it is being counted waits for
-        that counting instead of starting another. The filters of the
-        request's view only mark the bins and values they keep, as the data
-        table marks them (``mark_histograms``).
+        that counting instead of starting another. The filters by column of
+        the request's view only mark the bins and values they keep, as the
+        data table marks them (``mark_histograms``). The expression filter
+        marks nothing (it is not a filter of one column) but is checked as
+        a read checks it.
 
         Parameters
         ----------
@@ -866,8 +968,9 @@ class LargeTableReader:
         Raises
         ------
         ValueError
-            If ``request.column`` is not below the number of columns, or the
-            view does not fit the table (``table_state``).
+            If ``request.column`` is not below the number of columns, the
+            view does not fit the table (``table_state``), or its expression
+            filter is rejected (``expression_filter``).
         Exception
             What polars raised while counting (a file that cannot be read,
             and so on); a later request counts the column again.
@@ -876,6 +979,7 @@ class LargeTableReader:
         if request.column >= total:
             raise ValueError(f"column must be below {total}, not {request.column}")
         state = self.table_state(request.view)
+        self.expression_filter(request.view)
         job = self._stats_job(request.column)
         if not job.done.is_set():
             running = _Running()

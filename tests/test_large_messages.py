@@ -337,6 +337,28 @@ def test_the_filters_drop_blank_entries_and_strip_the_texts() -> None:
     assert not ViewFilters.from_json({"text": {"s00": ""}, "nulls": {"i00": ""}})
 
 
+def test_the_expression_filter_goes_with_the_filters_in_json() -> None:
+    """The expression is kept without its surrounding spaces and counts as a filter."""
+    filters = ViewFilters.from_json({"ranges": {"f01": ["1", None]}, "expression": " a > b "})
+
+    assert filters == ViewFilters(ranges={"f01": ("1", None)}, expression="a > b")
+    assert filters.to_json() == {"ranges": {"f01": ["1", None]}, "expression": "a > b"}
+    assert filters.columns() == ["f01"]
+    assert ViewFilters.from_json({"expression": "a"})
+    assert View(filters=ViewFilters(expression="a"))
+
+
+@pytest.mark.parametrize("expression", [None, "", " \t\n "])
+def test_a_blank_expression_filters_nothing(expression: str | None) -> None:
+    """A null or blank expression is left out."""
+    filters = ViewFilters.from_json({"expression": expression})
+
+    assert filters == ViewFilters()
+    assert filters.expression is None
+    assert not filters
+    assert filters.to_json() == {}
+
+
 def test_bounds_stay_text_so_large_integers_keep_their_precision() -> None:
     """A bound beyond 2**53 is kept as the text that was sent."""
     filters = ViewFilters.from_json({"ranges": {"i00": [str(2**53 + 1), None]}})
@@ -372,6 +394,8 @@ def test_column_stats_request_reads_its_view() -> None:
         ({"filters": {"ranges": {"f00": [0.5, None]}}}, "ranges.f00"),
         ({"filters": {"nulls": {"i00": "null"}}}, "nulls.i00"),
         ({"filters": {"nulls": {"i00": None}}}, "nulls.i00"),
+        ({"filters": {"expression": 1}}, "expression"),
+        ({"filters": {"expression": ["a > 1"]}}, "expression"),
     ],
 )
 def test_an_invalid_view_is_rejected(view: object, field: str) -> None:

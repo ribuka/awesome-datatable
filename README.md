@@ -746,6 +746,11 @@ reader = LargeTableReader(
     cache_dir=app_cache_dir,  # an existing directory the application owns
 )
 lazy_reader = LargeTableReader(lazy_frame, cache_dir=app_cache_dir, cache_key="sales-2026-12")
+expression_reader = LargeTableReader(
+    ["data/part-0.parquet"],
+    cache_dir=app_cache_dir,
+    compile_expression=app_compile_expression,  # str -> pl.Expr, see "Expression filter"
+)
 ```
 
 - `source` is a `pl.LazyFrame` or a list of Parquet file paths, read as one
@@ -761,6 +766,9 @@ lazy_reader = LargeTableReader(lazy_frame, cache_dir=app_cache_dir, cache_key="s
   required with one: give another key when the data changes. A list of
   files has its key from the files themselves (absolute paths, sizes, and
   modification times), so `cache_key` must be left out.
+- `compile_expression` (optional) turns the text of a view's expression
+  filter into a polars expression; without it, every expression filter is
+  rejected. See [Expression filter](#expression-filter).
 - The schema and the number of rows are read once, when the reader is made.
 - `ValueError`: an empty list of files, a `cache_dir` that is not an
   existing directory, a `LazyFrame` without `cache_key` (or with an empty
@@ -842,6 +850,8 @@ travels: HTTP, a pipe to a child process, and so on.
     htmx table marks it (`mark_histograms`): a bin overlapping the column's
     range filter (every bin without one), and a value among those chosen
     (every value when none is chosen). The counts stay those of every row.
+    The expression filter marks nothing (it is not a filter of one
+    column), but a summary checks it as a read does.
 
 The reader reads only the ranges asked for
 (`lazy.select(<columns>).slice(start, stop - start)`); it reads nothing
@@ -866,11 +876,13 @@ and filters (`View`, `ViewSort`, `ViewFilters`):
  "view": {"sort": {"column": "f00", "descending": true},
           "filters": {"text": {"s00": "v1"}, "equals": {"b00": ["true"]},
                       "ranges": {"f01": ["0.5", null], "t00": [null, "2025-01-01T00:00"]},
-                      "nulls": {"i00": "is_not_null"}}}}
+                      "nulls": {"i00": "is_not_null"},
+                      "expression": "(a > 1) | (b == \"x\")"}}}
 ```
 
 - `view`, `sort` (or `null`), `filters`, and each kind of filter may be
   left out; without a sort or filter a read is the one above.
+  `expression` may also be `null`; see [Expression filter](#expression-filter).
 - Columns are named. Bounds are strings or `null` (a JSON number loses the
   precision of integers above 2**53) and are read as the htmx table reads
   them (`parse_bound` of `awesome_datatable`: integers stay integers).
@@ -904,6 +916,86 @@ and filters (`View`, `ViewSort`, `ViewFilters`):
   `is_null` and `is_not_null`. Answer it with status 400 (see
   [Routes of an application](#routes-of-an-application)); the page then
   puts its previous state back.
+
+### Expression filter
+
+A view may hold one expression filter, `ViewFilters.expression` (the
+`"expression"` of `filters`): a text that the application's
+`compile_expression` turns into a polars expression, for filters that the
+column filters cannot write (`or`, a comparison of two columns, and so
+on). The component never evaluates the text: what an expression may do
+(such as a list of allowed polars functions) is the application's check,
+in `compile_expression`.
+
+```python
+import polars as pl
+
+
+def app_compile_expression(text: str) -> pl.Expr:
+    # Parse and check the text with the application's own rules, and raise
+    # ValueError with a message for the user when it is not allowed.
+    if text == "a > b":
+        return pl.col("a") > pl.col("b")
+    raise ValueError(f"Not an allowed expression: {text}")
+
+
+reader = LargeTableReader(files, cache_dir=app_cache_dir, compile_expression=app_compile_expression)
+```
+
+- A row is kept when the expression is true and every column filter holds
+  (AND). The expression is evaluated over the input's columns only (the
+  reader's own columns, such as the row numbers, are added after it, so
+  `pl.all()` selects none of them) and over every row of the input, as
+  polars' `filter` of the input would; a row where it is null is dropped.
+  The sort orders the rows kept.
+- The text loses its surrounding whitespace, and a blank one (or `null`)
+  is no filter. `compile_expression` gets the stripped text.
+- Each text has its own cache: the text, as it is, is part of the cache's
+  key (see [Sort and filter caches](#sort-and-filter-caches)), so the same
+  text reuses it.
+- The column summaries stay those of every row, and the expression marks
+  no bin or value (`in_filter` comes from the column filters only).
+- `ValueError` from `read` and `column_stats`, with a message for the user
+  (answer it with status 400 and `{"error": str(error)}`):
+  - `Expression filters are not available.` from a reader made without
+    `compile_expression`;
+  - the message of the `ValueError` that `compile_expression` raises;
+  - `The expression filter cannot be used: <polars' message>` when polars
+    cannot evaluate the expression over the table's columns (an unknown
+    column, types that cannot be compared, and so on), checked over an
+    empty frame of the table's schema, so the check reads no row;
+  - `The expression filter must give true or false (it gives <type>).`
+    when it gives another type (such as `i64`) or more than one column
+    (`it gives 2 columns`).
+
+  Other errors of `compile_expression`, and errors that polars raises only
+  while reading the rows, are not turned into `ValueError`.
+
+On the page, the application sets the expression with the handle's
+`setExpressionFilter(text)` (the table has no field to type it in) and
+reads it back with `expressionFilter()`:
+
+```js
+const table = mountLargeTable(element, {
+  infoUrl, readUrl, statsUrl, cancelUrl,
+  onError: (message) => showMyError(message),  // the server's message of a rejected expression
+});
+table.setExpressionFilter('(a > 1) | (b == "x")');  // read again from the top
+table.setExpressionFilter(null);                     // remove it
+```
+
+- `setExpressionFilter(text)` replaces the expression of the state in use
+  (the sort and the column filters stay) and reads the table again from
+  the top, as any change of the state; `null` or a blank text removes it.
+  Called before `ready` resolves, it waits for the table information.
+  The corner counts the rows kept (`<rows> of <total>`), as for any filter.
+- When the server rejects (400) the state of a `setExpressionFilter` call,
+  the page goes back to the state before it without any expression (a
+  previous expression is removed too, read again), and passes the
+  `"error"` of the 400 answer to `onError`. Without `onError`, the status
+  line shows `Failed to apply the sort or filter.`, as for any rejected
+  state.
+- A change from a column menu keeps the expression in use.
 
 ### Sort and filter caches
 
@@ -974,6 +1066,7 @@ app.mount("/static/large", StaticFiles(directory=STATIC_DIR), name="large")
     readUrl: "/large/read",     // POST ReadRequest -> ReadResponse or CancelledResponse
     statsUrl: "/large/stats",   // POST ColumnStatsRequest -> ColumnStatsResponse or CancelledResponse
     cancelUrl: "/large/cancel", // POST CancelRequest (its response is not read)
+    onError: (message) => {},   // optional: the message of a rejected expression filter
   });
 </script>
 ```
@@ -1062,6 +1155,8 @@ The handle that `mountLargeTable` returns:
 | `ready` | A `Promise` resolved with the `TableInfo` JSON once it is received; rejected when `infoUrl` fails. |
 | `scrollToColumn(position, { highlight })` | Shows the column just right of the row numbers; the rows in view stay. With `highlight: true`, its header gets `dt-large-jump` for 1.5 seconds; a later highlight moves it and starts the time again. |
 | `scrollToRow(row)` | Shows the row at the top; the columns in view stay. |
+| `setExpressionFilter(text)` | Replaces the expression filter (`null` or a blank text removes it) and reads again from the top; see [Expression filter](#expression-filter). |
+| `expressionFilter()` | The expression filter in use, or `null`. |
 | `cancel()` | Aborts the read on its way, if any, and posts its cancel. |
 | `destroy()` | Cancels, closes the column menu (cancelling the summary on its way), stops listening (events and `ResizeObserver`), and empties the element. |
 
@@ -1258,7 +1353,7 @@ def read_cells(body: bytes) -> tuple[int, str]:
     try:
         request = ReadRequest.from_json(json.loads(body))
         response = reader.read(request)
-    except ValueError as error:  # also invalid JSON, or a sort or filter that does not fit
+    except ValueError as error:  # also invalid JSON, a sort or filter that does not fit, or a rejected expression
         return 400, json.dumps({"error": str(error)})
     return 200, json.dumps(response.to_json())
 

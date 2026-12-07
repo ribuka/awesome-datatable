@@ -15,6 +15,7 @@ import uvicorn
 from demo_app import create_app, demo_config
 from large_demo_app import (
     create_large_app,
+    demo_compile_expression,
     no_columns_frame,
     no_rows_frame,
     tall_frame,
@@ -157,21 +158,31 @@ def large_reader(
     Returns
     -------
     LargeTableReader
-        The reader of the chosen table.
+        The reader of the chosen table, whose expression filters are
+        compiled by ``demo_compile_expression``.
     """
     marker = request.node.get_closest_marker("large_table")
     kind = "tall" if marker is None else marker.args[0]
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
     if kind in large_parquet_files:
-        return LargeTableReader([large_parquet_files[kind]], cache_dir=cache_dir)
+        return LargeTableReader(
+            [large_parquet_files[kind]],
+            cache_dir=cache_dir,
+            compile_expression=demo_compile_expression,
+        )
     frames = {
         "no_rows": no_rows_frame,
         "no_columns": no_columns_frame,
         "very_wide": very_wide_frame,
         "ten_columns": ten_columns_frame,
     }
-    return LargeTableReader(frames[kind](), cache_dir=cache_dir, cache_key=kind)
+    return LargeTableReader(
+        frames[kind](),
+        cache_dir=cache_dir,
+        cache_key=kind,
+        compile_expression=demo_compile_expression,
+    )
 
 
 @pytest.fixture

@@ -6,7 +6,7 @@
  * four URLs the application gives.
  *
  *   import { mountLargeTable } from "<STATIC_DIR's URL>/large_table.js";
- *   const table = mountLargeTable(element, { infoUrl, readUrl, statsUrl, cancelUrl });
+ *   const table = mountLargeTable(element, { infoUrl, readUrl, statsUrl, cancelUrl, onError });
  *
  * The JSON it reads and writes (docs/spec.md, "読み出しの API"):
  *
@@ -56,7 +56,8 @@
  *
  *   {"sort": {"column": "f00", "descending": true} | null,
  *    "filters": {"text": {"s00": "v1"}, "equals": {"b00": ["true"]},
- *                "ranges": {"f01": ["0.5", null]}, "nulls": {"i00": "is_null"}}}
+ *                "ranges": {"f01": ["0.5", null]}, "nulls": {"i00": "is_null"},
+ *                "expression": "(a > 1) | (b == \"x\")"}}
  *
  * and the read's answer adds "row_numbers", the input position of each row,
  * which the row number column shows. A change of the state reads again from
@@ -64,6 +65,15 @@
  * shows "Sorting…" or "Filtering…" and a Cancel button, which aborts the
  * read, posts its cancel, and puts the state back. A 400 answer (a state
  * the server rejects) puts the state back too.
+ *
+ * The expression filter ("expression") is set only by the application,
+ * with `setExpressionFilter(text)` of the handle (the table has no field to
+ * type it in); `expressionFilter()` returns the one in use. It filters with
+ * the column filters (AND) and does not change the column summaries. When
+ * the server rejects (400) the state that a `setExpressionFilter` call
+ * made, the table goes back to the state before it without any expression,
+ * and passes the "error" of the 400 answer to `options.onError` (without
+ * it, the status line tells as for any rejected state).
  */
 
 // Largest height or width of the spacer, in pixels. A table larger than
@@ -434,10 +444,14 @@ function topValuesElement(name, values, others) {
 /**
  * Return a state with no sort and no filter.
  *
- * @returns {{sort: null, filters: {text: object, equals: object, ranges: object, nulls: object}}}
+ * @returns {{sort: null, filters: {text: object, equals: object, ranges: object, nulls: object}, expression: null}}
  */
 function emptyView() {
-  return { sort: null, filters: { text: byName(), equals: byName(), ranges: byName(), nulls: byName() } };
+  return {
+    sort: null,
+    filters: { text: byName(), equals: byName(), ranges: byName(), nulls: byName() },
+    expression: null,
+  };
 }
 
 /**
@@ -455,17 +469,18 @@ function byName(entries = {}) {
 /**
  * Return whether a state has any filter.
  *
- * @param {{filters: object}} view State.
- * @returns {boolean} Whether a column has a search, values, bounds, or a null filter.
+ * @param {{filters: object, expression: string | null}} view State.
+ * @returns {boolean} Whether it has an expression filter, or a column has a
+ *   search, values, bounds, or a null filter.
  */
 function hasFilters(view) {
-  return Object.values(view.filters).some((entries) => Object.keys(entries).length > 0);
+  return view.expression !== null || Object.values(view.filters).some((entries) => Object.keys(entries).length > 0);
 }
 
 /**
  * Return whether a state sorts or filters.
  *
- * @param {{sort: object | null, filters: object}} view State.
+ * @param {{sort: object | null, filters: object, expression: string | null}} view State.
  * @returns {boolean} Whether reads need the state.
  */
 function isActive(view) {
@@ -473,10 +488,10 @@ function isActive(view) {
 }
 
 /**
- * Return the JSON value of a state: the sort, and the kinds of filters that
- * have entries.
+ * Return the JSON value of a state: the sort, the kinds of filters that
+ * have entries, and the expression filter when there is one.
  *
- * @param {{sort: object | null, filters: object}} view State.
+ * @param {{sort: object | null, filters: object, expression: string | null}} view State.
  * @returns {{sort: object | null, filters: object}} The "view" of a request.
  */
 function viewJson(view) {
@@ -486,11 +501,29 @@ function viewJson(view) {
       filters[kind] = entries;
     }
   }
+  if (view.expression !== null) {
+    filters.expression = view.expression;
+  }
   return { sort: view.sort, filters };
 }
 
 /**
- * Return the names of the columns that a state filters.
+ * Return the text of the "error" of a JSON answer, or null when it has none.
+ *
+ * @param {Response} response A failed answer.
+ * @returns {Promise<string | null>} The error, such as why the server
+ *   rejected a state.
+ */
+function errorOf(response) {
+  return response.json().then(
+    (data) => (typeof data?.error === "string" ? data.error : null),
+    () => null,
+  );
+}
+
+/**
+ * Return the names of the columns that a state filters (the expression
+ * filter names none).
  *
  * @param {{filters: object}} view State.
  * @returns {Set<string>} Column names.
@@ -535,28 +568,44 @@ function isColumnStats(data) {
  *
  * @param {HTMLElement} root Empty element placed by the application; the
  *   table fills it, and it gets the classes `dt-root` and `dt-large`.
- * @param {{infoUrl: string, readUrl: string, statsUrl: string, cancelUrl: string}} options
+ * @param {{
+ *   infoUrl: string,
+ *   readUrl: string,
+ *   statsUrl: string,
+ *   cancelUrl: string,
+ *   onError?: (message: string) => void,
+ * }} options
  *   URLs of the table information (GET), of the reads (POST), of the column
- *   summaries (POST), and of the cancels (POST), all required.
+ *   summaries (POST), and of the cancels (POST), all required; and
+ *   `onError`, called with the server's message when it rejects (400) the
+ *   expression filter of a `setExpressionFilter` call.
  * @returns {{
  *   ready: Promise<object>,
  *   scrollToColumn: (position: number, options?: {highlight?: boolean}) => void,
  *   scrollToRow: (row: number) => void,
+ *   setExpressionFilter: (text: string | null) => void,
+ *   expressionFilter: () => string | null,
  *   cancel: () => void,
  *   destroy: () => void,
  * }} Handle of the table: `ready` resolves with the table information
  *   (rejects if it fails to load); `scrollToColumn` shows a column just
  *   right of the row numbers (with `highlight: true`, marking its header for
- *   1.5 seconds) and `scrollToRow` a row at the top; `cancel`
- *   stops the read on its way; `destroy` cancels, closes the column menu
- *   (cancelling its summary on its way), and empties `root`.
+ *   1.5 seconds) and `scrollToRow` a row at the top; `setExpressionFilter`
+ *   replaces the expression filter (null or a blank text removes it) and
+ *   reads the table again from the top, and `expressionFilter` returns the
+ *   one in use (null without one); `cancel` stops the read on its way;
+ *   `destroy` cancels, closes the column menu (cancelling its summary on
+ *   its way), and empties `root`.
  */
 export function mountLargeTable(root, options) {
-  const { infoUrl, readUrl, statsUrl, cancelUrl } = options ?? {};
+  const { infoUrl, readUrl, statsUrl, cancelUrl, onError = null } = options ?? {};
   for (const [name, url] of Object.entries({ infoUrl, readUrl, statsUrl, cancelUrl })) {
     if (typeof url !== "string" || url === "") {
       throw new TypeError(`mountLargeTable: options.${name} is required`);
     }
+  }
+  if (onError !== null && typeof onError !== "function") {
+    throw new TypeError("mountLargeTable: options.onError must be a function");
   }
 
   const addedClasses = ["dt-root", "dt-large"].filter((name) => !root.classList.contains(name));
@@ -632,7 +681,8 @@ export function mountLargeTable(root, options) {
   let viewState = emptyView();
   let shownState = viewState;
   // A change of the state waiting for its first answer: the state, rows, and
-  // first row in view to go back to, and the timer of the slow message.
+  // first row in view to go back to, the timer of the slow message, and
+  // whether setExpressionFilter made it.
   let change = null;
   // Filter drafts by column position, kept when the menu closes, until Apply
   // or Clear: {text, equals: Set, lower, upper, nulls}.
@@ -938,10 +988,11 @@ export function mountLargeTable(root, options) {
       body: JSON.stringify(body),
       signal: request.controller.signal,
     })
-      .then((response) => {
+      .then(async (response) => {
         if (!response.ok) {
           const error = new Error(`${readUrl} answered ${response.status} ${response.statusText}`);
           error.status = response.status;
+          error.detail = response.status === 400 ? await errorOf(response) : null;
           throw error;
         }
         return response.json();
@@ -1012,10 +1063,12 @@ export function mountLargeTable(root, options) {
    * Report a read that failed, unless it was aborted or is not the latest.
    * The first read of a change that fails (a 400 for a state the server
    * rejects, or any other error) goes back to the state before the change;
-   * a later read answered 400 only tells.
+   * a later read answered 400 only tells. A 400 for the state of a
+   * setExpressionFilter call goes back without any expression filter and
+   * passes the server's message to options.onError, when given.
    *
    * @param {{seq: number}} request The read.
-   * @param {Error} error Why it failed.
+   * @param {Error & {status?: number, detail?: string | null}} error Why it failed.
    */
   function fail(request, error) {
     if (inflight === request) {
@@ -1028,8 +1081,16 @@ export function mountLargeTable(root, options) {
     const rejected = error?.status === 400 && isActive(request.state);
     if (change !== null) {
       console.error(LOG_PREFIX, rejected ? "failed to apply the sort or filter" : "failed to load rows", error);
+      const byExpression = rejected && change.expression;
       goBack();
-      showStatus("Failed to apply the sort or filter.", "view");
+      if (byExpression && viewState.expression !== null) {
+        applyView({ ...viewState, expression: null });
+      }
+      if (byExpression && onError !== null) {
+        tellError(error.detail ?? error.message);
+      } else {
+        showStatus("Failed to apply the sort or filter.", "view");
+      }
       return;
     }
     if (rejected) {
@@ -1042,13 +1103,27 @@ export function mountLargeTable(root, options) {
   }
 
   /**
+   * Pass a message to options.onError, logging what it throws.
+   *
+   * @param {string} message The server's message.
+   */
+  function tellError(message) {
+    try {
+      onError(message);
+    } catch (error) {
+      console.error(LOG_PREFIX, "options.onError failed", error);
+    }
+  }
+
+  /**
    * Apply a new sort and filters: read the table again from the top, at the
    * same column, with a new seq (aborting and cancelling the read on its
    * way), and ask again for the summary of the open menu.
    *
-   * @param {{sort: object | null, filters: object}} next The new state.
+   * @param {{sort: object | null, filters: object, expression: string | null}} next The new state.
+   * @param {boolean} [byExpression] Whether setExpressionFilter asks for it.
    */
-  function applyView(next) {
+  function applyView(next, byExpression = false) {
     if (info === null || destroyed || JSON.stringify(viewJson(next)) === JSON.stringify(viewJson(viewState))) {
       return;
     }
@@ -1060,7 +1135,11 @@ export function mountLargeTable(root, options) {
     if (change !== null) {
       clearTimeout(change.timer);
     }
-    change = { previous, timer: setTimeout(showSlow, SLOW_VIEW_MS) };
+    change = {
+      previous,
+      timer: setTimeout(showSlow, SLOW_VIEW_MS),
+      expression: byExpression || (change?.expression ?? false),
+    };
     if (statusKind !== "table") {
       showStatus("");
     }
@@ -1193,7 +1272,9 @@ export function mountLargeTable(root, options) {
    * @returns {string} The key of `stats`.
    */
   function statsKey(column) {
-    return `${column} ${JSON.stringify(viewJson(viewState).filters)}`;
+    // The expression filter marks nothing, so it does not change the summary.
+    const { filters } = viewJson({ sort: null, filters: viewState.filters, expression: null });
+    return `${column} ${JSON.stringify(filters)}`;
   }
 
   /**
@@ -1226,7 +1307,7 @@ export function mountLargeTable(root, options) {
    * @param {number} column Column position.
    * @param {{text: string, equals: Set<string>, lower: string, upper: string, nulls: string} | null} draft
    *   The column's new filter, or null to remove it.
-   * @returns {{sort: object | null, filters: object}} The new state.
+   * @returns {{sort: object | null, filters: object, expression: string | null}} The new state.
    */
   function withFilter(column, draft) {
     const { name, filter } = info.columns[column];
@@ -1252,7 +1333,7 @@ export function mountLargeTable(root, options) {
         filters.nulls[name] = draft.nulls;
       }
     }
-    return { sort: viewState.sort, filters };
+    return { sort: viewState.sort, filters, expression: viewState.expression };
   }
 
   /**
@@ -1277,7 +1358,9 @@ export function mountLargeTable(root, options) {
       } else {
         setAttribute(button, "aria-pressed", String(pressed));
       }
-      button.addEventListener("click", () => applyView({ sort, filters: viewState.filters }));
+      button.addEventListener("click", () =>
+        applyView({ sort, filters: viewState.filters, expression: viewState.expression }),
+      );
       section.append(button);
     }
     return section;
@@ -1789,6 +1872,32 @@ export function mountLargeTable(root, options) {
   });
 
   /**
+   * Replace the expression filter and read the table again from the top.
+   * Before the table information arrives, it waits for it.
+   *
+   * @param {string | null} text Expression for the server's
+   *   compile_expression, kept without its surrounding whitespace; null or
+   *   a blank text removes the expression filter.
+   */
+  function setExpressionFilter(text) {
+    if (text !== null && typeof text !== "string") {
+      throw new TypeError("setExpressionFilter: text must be a string or null");
+    }
+    if (destroyed) {
+      return;
+    }
+    if (info === null) {
+      ready.then(
+        () => setExpressionFilter(text),
+        () => {},
+      );
+      return;
+    }
+    const expression = text === null || text.trim() === "" ? null : text.trim();
+    applyView({ sort: viewState.sort, filters: viewState.filters, expression }, expression !== null);
+  }
+
+  /**
    * Stop the read on its way, if any: abort its fetch and post its cancel.
    */
   function cancel() {
@@ -1821,6 +1930,10 @@ export function mountLargeTable(root, options) {
       }
       rowsAxis.scrollTo(scroll, Number(row));
       updateNow();
+    },
+    setExpressionFilter,
+    expressionFilter() {
+      return viewState.expression;
     },
     cancel,
     destroy() {
