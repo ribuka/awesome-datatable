@@ -943,9 +943,11 @@ reader = LargeTableReader(files, cache_dir=app_cache_dir, compile_expression=app
 ```
 
 - A row is kept when the expression is true and every column filter holds
-  (AND). The expression is evaluated over every row of the input, in one
-  `filter` with the column filters, so a row where it is null is dropped
-  (as polars' `filter`). The sort orders the rows kept.
+  (AND). The expression is evaluated over the input's columns only (the
+  reader's own columns, such as the row numbers, are added after it, so
+  `pl.all()` selects none of them) and over every row of the input, as
+  polars' `filter` of the input would; a row where it is null is dropped.
+  The sort orders the rows kept.
 - The text loses its surrounding whitespace, and a blank one (or `null`)
   is no filter. `compile_expression` gets the stripped text.
 - Each text has its own cache: the text, as it is, is part of the cache's

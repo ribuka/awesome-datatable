@@ -59,6 +59,9 @@ CACHE_FORMAT = 1
 # Name of the row number column, and the prefix added while it collides with
 # a column used.
 ROW_NUMBER = "__row__"
+# Name of the column of the expression filter's result, and the prefix added
+# while it collides with a column of the table.
+EXPRESSION_RESULT = "__expression__"
 # Rows between two row numbers of a view that are still read as one slice of
 # the table (docs/spec.md, "並べ替えた順の読み出し（2-6）").
 SLICE_GAP = 1024
@@ -170,20 +173,21 @@ def runs(rows: Sequence[int], gap: int) -> list[tuple[int, int]]:
     return slices
 
 
-def _free_name(used: Sequence[str]) -> str:
-    """Return a name for the row numbers that no used column has.
+def _free_name(used: Sequence[str], name: str = ROW_NUMBER) -> str:
+    """Return a name for an added column that no used column has.
 
     Parameters
     ----------
     used : Sequence[str]
         Names of the columns in the same frame.
+    name : str
+        Name wanted: ``ROW_NUMBER`` for the row numbers.
 
     Returns
     -------
     str
-        ``ROW_NUMBER``, with ``_`` added in front while it is taken.
+        ``name``, with ``_`` added in front while it is taken.
     """
-    name = ROW_NUMBER
     while name in used:
         name = f"_{name}"
     return name
@@ -825,18 +829,19 @@ class LargeTableReader:
             One column of row numbers (``pl.UInt32``, or ``pl.UInt64`` for a
             table of 2**32 rows or more): the rows the filters keep
             (``filter_condition`` of the data table, without the search of
-            the whole table, and the expression, with AND in one ``filter``
-            over every row of the input, so a row whose expression is null
-            is dropped), sorted by the sort column with missing values last
-            and ties in the input's order.
+            the whole table, and the expression, with AND, so a row whose
+            expression is null is dropped), sorted by the sort column with
+            missing values last and ties in the input's order.
 
         Notes
         -----
         Without an expression, only the columns that the sort and the
         filters use are selected. The columns of an expression are not
-        known, so with one the row numbers are added to every column (named
-        apart from all of them) and polars reads only the columns the query
-        uses.
+        known, so with one its result is added to every column of the input
+        as a column (named apart from all of them) before the row numbers,
+        so that the expression sees only the input's columns (``pl.all()``
+        among them) over every row, as polars' ``filter`` of the input
+        would; polars reads only the columns the query uses.
         """
         if expression is None:
             used = list(
@@ -847,12 +852,13 @@ class LargeTableReader:
             row = _free_name(used)
             lazy = self._lazy.select(used).with_row_index(row)
         else:
-            row = _free_name(list(self._schema))
-            lazy = self._lazy.with_row_index(row)
+            result = _free_name(list(self._schema), EXPRESSION_RESULT)
+            row = _free_name([*self._schema, result])
+            lazy = self._lazy.with_columns(expression.alias(result)).with_row_index(row)
         if view.filters:
             condition = filter_condition(state, [], self._schema)
             if expression is not None:
-                condition = condition & expression
+                condition = condition & pl.col(result)
             lazy = lazy.filter(condition)
         if view.sort is not None:
             lazy = lazy.sort(

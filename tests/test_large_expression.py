@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import polars as pl
+import polars.selectors as cs
 import pytest
 
 from awesome_datatable.formatting import format_value
@@ -26,6 +27,7 @@ EXPRESSIONS: dict[str, pl.Expr] = {
     "a > c": pl.col("a") > pl.col("c"),
     "a > 1": pl.col("a") > 1,
     "b is null or c even": pl.col("b").is_null() | (pl.col("c") % 2 == 0),
+    "sum of numbers > 6": pl.sum_horizontal(cs.numeric()) > 6,
     "a + 1": pl.col("a") + 1,
     "a and c > 0": pl.col("a", "c") > 0,
     "nope > 1": pl.col("nope") > 1,
@@ -104,11 +106,18 @@ def _read(reader: LargeTableReader, view: View) -> ReadResponse:
 def _expected(
     paths: list[Path], condition: pl.Expr, sort: ViewSort | None
 ) -> tuple[list[int], list[list[str | None]]]:
-    """Return the row numbers and cells of polars' filter and sort of the files."""
-    lazy = pl.scan_parquet(paths).with_row_index("__n__").filter(condition)
+    """Return the row numbers and cells of polars' filter and sort of the files.
+
+    The condition is evaluated over the files' columns only, as
+    ``pl.scan_parquet(paths).filter(condition)``, and the kept rows are
+    numbered by their positions in the files.
+    """
+    data = pl.scan_parquet(paths).collect()
+    kept = data.select(condition).to_series()
+    frame = data.with_row_index("__n__").filter(kept)
+    assert frame.drop("__n__").equals(pl.scan_parquet(paths).filter(condition).collect())
     if sort is not None:
-        lazy = lazy.sort(sort.column, descending=sort.descending, nulls_last=True, maintain_order=True)
-    frame = lazy.collect()
+        frame = frame.sort(sort.column, descending=sort.descending, nulls_last=True, maintain_order=True)
     cells = [
         [None if value is None else format_value(value) for value in column.to_list()]
         for column in frame.drop("__n__").iter_columns()
@@ -131,7 +140,9 @@ SORTS = {
 
 @pytest.mark.parametrize("sort_name", list(SORTS))
 @pytest.mark.parametrize("filter_name", list(COLUMN_FILTERS))
-@pytest.mark.parametrize("text", ['(a > 1) | (b == "x")', "a > c", "a > 1", "b is null or c even"])
+@pytest.mark.parametrize(
+    "text", ['(a > 1) | (b == "x")', "a > c", "a > 1", "b is null or c even", "sum of numbers > 6"]
+)
 def test_the_expression_keeps_the_rows_that_polars_keeps(
     reader: LargeTableReader, paths: list[Path], text: str, filter_name: str, sort_name: str
 ) -> None:
@@ -191,6 +202,38 @@ def test_the_row_numbers_are_named_apart_from_every_column(cache_dir: Path) -> N
 
     assert response.row_numbers == [1, 2]
     assert response.cells == [["20", "30"], ["5", "3"]]
+
+
+def test_the_expression_sees_only_the_columns_of_the_input(cache_dir: Path) -> None:
+    """``pl.all()`` in the expression selects neither the row numbers nor another added column."""
+    frame = pl.DataFrame({"a": [1, 1, 1], "b": [1, 1, 1]})
+    reader = LargeTableReader(
+        frame.lazy(),
+        cache_dir=cache_dir,
+        cache_key="all",
+        compile_expression=lambda _text: pl.sum_horizontal(pl.all()) > 2,
+    )
+
+    response = _read(reader, View(filters=ViewFilters(expression="x")))
+
+    assert frame.filter(pl.sum_horizontal(pl.all()) > 2).height == 0
+    assert response.row_numbers == []
+    assert response.total_rows == 0
+
+
+def test_a_column_named_like_the_expression_result_is_kept_apart(cache_dir: Path) -> None:
+    """A column named ``__expression__`` is a column of the input like any other."""
+    frame = pl.DataFrame({"__expression__": [False, True, True], "a": [1, 5, 3]})
+    reader = LargeTableReader(
+        frame.lazy(),
+        cache_dir=cache_dir,
+        cache_key="named-result",
+        compile_expression=lambda _text: pl.col("__expression__") & (pl.col("a") > 4),
+    )
+
+    response = _read(reader, View(filters=ViewFilters(expression="x")))
+
+    assert response.row_numbers == [1]
 
 
 def _rejected(reader: LargeTableReader, text: str, message: str) -> ValueError:
