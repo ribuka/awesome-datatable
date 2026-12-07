@@ -373,6 +373,10 @@ def test_column_menu_sorts_file_list(page: Page, server_url: str) -> None:
     # swapped in and in the reopened menu below.
     with page.expect_request(lambda request: _sort_query(request.url) == ("yield_pct", "desc", "1")):
         absolute.click()
+    # The table shows the same before and after this reload, so wait for its
+    # response: a sort while the request is on its way replaces it (hx-sync),
+    # and htmx logs the abort as console errors.
+    expect(table).not_to_have_attribute("aria-busy", "true")
     expect(menu).to_be_hidden()
     expect(stems).to_have_text(["run-1", "run-2", "run-10"])
     expect(header).to_have_attribute("aria-sort", "descending")

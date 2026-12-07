@@ -97,6 +97,10 @@ def test_rows_per_page_keep_the_first_row_shown(page: Page, server_url: str) -> 
 
     rows_per_page.select_option("2")
 
+    # The page shown before the reload passes the checks below too, so wait
+    # for the response: a click while the request is on its way replaces it
+    # (hx-sync), and htmx logs the abort as console errors.
+    expect(_table(page)).not_to_have_attribute("aria-busy", "true")
     expect(stems).to_have_text(["run-10"])
     expect(page.locator("[data-dt-page-range]")).to_have_text("3–3 of 3")
     expect(rows_per_page).to_have_value("2")
