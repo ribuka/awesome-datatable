@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
@@ -333,8 +335,12 @@ def test_resized_pinned_column_stays_in_place(page: Page, server_url: str) -> No
 def test_column_widths_change_from_the_keyboard(page: Page, server_url: str) -> None:
     """←/→ on a focused handle narrow or widen its column and remember it."""
     _open(page, server_url)
-    start = _header_width(page, "n_rows")
     handle = _handle(page, "n_rows")
+    # The script has sized the columns once the handle tells the width; the
+    # width read after that must still be the one it told.
+    expect(handle).to_have_attribute("aria-valuenow", re.compile(r"^\d+$"))
+    start = _header_width(page, "n_rows")
+    expect(handle).to_have_attribute("aria-valuenow", str(round(start)))
     expect(handle).to_have_attribute("role", "separator")
     expect(handle).to_have_accessible_name("Resize column rows")
 
@@ -345,8 +351,9 @@ def test_column_widths_change_from_the_keyboard(page: Page, server_url: str) -> 
     page.keyboard.press("ArrowRight")
     page.keyboard.press("ArrowLeft")
 
-    assert _header_width(page, "n_rows") == pytest.approx(start + 10, abs=1)
+    # Waits for the last key's width before reading the layout and the storage.
     expect(handle).to_have_attribute("aria-valuenow", str(round(start + 10)))
+    assert _header_width(page, "n_rows") == pytest.approx(start + 10, abs=1)
     assert _stored_widths(page) == {"n_rows": round(start + 10)}
 
 
