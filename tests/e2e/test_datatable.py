@@ -367,8 +367,12 @@ def test_column_menu_sorts_file_list(page: Page, server_url: str) -> None:
     expect(menu.get_by_role("button", name="Desc")).to_have_attribute("aria-pressed", "true")
     absolute = menu.get_by_role("checkbox", name="Abs")
     expect(absolute).not_to_be_checked()
+    # click(), not check(): the reload swaps the checkbox for a new one in the
+    # closed menu, and check() would look at it after the click and wait for
+    # it to be visible until the timeout. The state is checked on the table
+    # swapped in and in the reopened menu below.
     with page.expect_request(lambda request: _sort_query(request.url) == ("yield_pct", "desc", "1")):
-        absolute.check()
+        absolute.click()
     expect(menu).to_be_hidden()
     expect(stems).to_have_text(["run-1", "run-2", "run-10"])
     expect(header).to_have_attribute("aria-sort", "descending")
