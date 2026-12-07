@@ -680,7 +680,10 @@ container, so several tables can share a page.
 
 ## CSS variables
 
-Set them on `.dt-root` (or an ancestor) to change the look. The defaults
+Set them on `.dt-root` itself to change the look: a rule such as
+`.dt-root { --dt-header-bg: ... }`, or `#files { ... }` with the id of the
+table's container. A variable set on an ancestor (such as `body`) does not
+reach the table, since the defaults are declared on `.dt-root`. The defaults
 follow `prefers-color-scheme`; `data-dt-theme="light"` or `"dark"` on the
 container or an ancestor fixes the scheme.
 

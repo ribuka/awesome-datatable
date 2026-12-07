@@ -3,7 +3,8 @@
 Both tables take the same --dt-* variables with the same defaults, so the
 computed colors, lines, and font sizes of their headers and value cells are
 the same in the light scheme, the dark scheme, and under data-dt-theme, and
-an override on .dt-root changes both.
+an override on .dt-root changes both, while a variable set on an ancestor
+reaches neither.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ VALUE_PROPERTIES = ("color",)
 LIGHT_HEADER_BG = "rgb(248, 250, 252)"
 DARK_HEADER_BG = "rgb(22, 27, 34)"
 OVERRIDE = ".dt-root { --dt-accent: rgb(200, 0, 0); --dt-header-bg: rgb(0, 100, 0); }"
+ANCESTOR_OVERRIDE = "body { --dt-header-bg: rgb(0, 100, 0); }"
 
 
 def _open(page: Page, url: str) -> None:
@@ -125,3 +127,22 @@ def test_override_on_root_changes_both(page: Page, large_server_url: str) -> Non
     header = page.locator(".dt-large-colhead.dt-large-jump")
     expect(header).to_have_count(1)
     assert "rgb(200, 0, 0)" in header.evaluate("cell => getComputedStyle(cell).boxShadow")
+
+
+def test_override_on_ancestor_reaches_neither(page: Page, large_server_url: str) -> None:
+    """A variable set on an ancestor (``body``) changes neither table.
+
+    The defaults are declared on ``.dt-root`` itself, so they win over the
+    value the element would inherit from ``body``.
+    """
+    page.emulate_media(color_scheme="light")
+    _open(page, large_server_url)
+    page.add_style_tag(content=ANCESTOR_OVERRIDE)
+
+    body_value = page.evaluate(
+        "() => getComputedStyle(document.body).getPropertyValue('--dt-header-bg').trim()"
+    )
+    assert body_value == "rgb(0, 100, 0)"
+    page.mouse.move(0, 0)
+    for cell in (_table_header_cell(page), _large_header_cell(page)):
+        assert _style(cell, ("backgroundColor",))["backgroundColor"] == LIGHT_HEADER_BG
