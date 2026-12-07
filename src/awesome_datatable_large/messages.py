@@ -17,6 +17,7 @@ _VIEW_KEYS = ("view",)
 _VIEW_FIELDS = ("sort", "filters")
 _SORT_KEYS = ("column", "descending")
 _FILTER_KINDS = ("text", "equals", "ranges", "nulls")
+_FILTER_KEYS = (*_FILTER_KINDS, "expression")
 _NULL_FILTERS = ("is_null", "is_not_null")
 
 
@@ -272,11 +273,11 @@ class ViewSort:
 
 @dataclass(frozen=True)
 class ViewFilters:
-    """The filters of a view, by column name, all of which a row must match.
+    """The filters of a view, all of which a row must match.
 
     Blank entries are left out: a blank search, no value, a range with both
-    bounds open, and the null filter ``""`` filter nothing. Texts are kept
-    without their surrounding whitespace.
+    bounds open, the null filter ``""``, and a blank expression filter
+    nothing. Texts are kept without their surrounding whitespace.
 
     Parameters
     ----------
@@ -293,6 +294,10 @@ class ViewFilters:
     nulls : dict[str, str]
         ``"is_null"`` keeps only the missing values of the column and
         ``"is_not_null"`` drops them.
+    expression : str or None
+        Expression filter of the application: a text that the reader's
+        ``compile_expression`` turns into a polars expression, which a row
+        must make true. ``None`` (or a blank text) filters nothing.
 
     Raises
     ------
@@ -304,6 +309,7 @@ class ViewFilters:
     equals: dict[str, tuple[str, ...]] = field(default_factory=dict)
     ranges: dict[str, tuple[str | None, str | None]] = field(default_factory=dict)
     nulls: dict[str, str] = field(default_factory=dict)
+    expression: str | None = None
 
     def __post_init__(self) -> None:
         """Drop the blank entries, strip the texts, and check the null filters."""
@@ -329,6 +335,8 @@ class ViewFilters:
         object.__setattr__(self, "equals", equals)
         object.__setattr__(self, "ranges", ranges)
         object.__setattr__(self, "nulls", nulls)
+        expression = None if self.expression is None else self.expression.strip() or None
+        object.__setattr__(self, "expression", expression)
 
     def __bool__(self) -> bool:
         """Return whether any filter is set.
@@ -338,16 +346,20 @@ class ViewFilters:
         bool
             ``False`` when every entry was blank.
         """
-        return bool(self.text or self.equals or self.ranges or self.nulls)
+        return bool(
+            self.text or self.equals or self.ranges or self.nulls or self.expression is not None
+        )
 
     def columns(self) -> list[str]:
-        """Return the columns that some filter uses.
+        """Return the columns that some filter by column uses.
 
         Returns
         -------
         list[str]
             Names in the order of ``text``, ``equals``, ``ranges``, and
-            ``nulls``, each once.
+            ``nulls``, each once. The columns of ``expression`` are not
+            among them: only the application's ``compile_expression`` knows
+            them.
         """
         names = [*self.text, *self.equals, *self.ranges, *self.nulls]
         return list(dict.fromkeys(names))
@@ -360,8 +372,9 @@ class ViewFilters:
         ----------
         data : object
             ``{"text": {"s00": "v1"}, "equals": {"b00": ["true"]},
-            "ranges": {"f01": ["0.5", null]}, "nulls": {"i00": "is_not_null"}}``;
-            every key may be left out.
+            "ranges": {"f01": ["0.5", null]}, "nulls": {"i00": "is_not_null"},
+            "expression": "a > 1"}``; every key may be left out, and
+            ``"expression"`` may be ``null``.
 
         Returns
         -------
@@ -374,10 +387,10 @@ class ViewFilters:
             If ``data`` is not an object, has another key, or an entry has
             the wrong shape (a search or null filter that is not a string,
             values that are not a list of strings, a range that is not two
-            strings or nulls) or an unknown null filter; the message names
-            the field.
+            strings or nulls, an expression that is neither a string nor
+            null) or an unknown null filter; the message names the field.
         """
-        fields = _fields(data, (), "filters", optional=_FILTER_KINDS)
+        fields = _fields(data, (), "filters", optional=_FILTER_KEYS)
         text = {
             name: _text(value, f"text.{name}")
             for name, value in _by_column(fields.get("text", {}), "text").items()
@@ -399,7 +412,10 @@ class ViewFilters:
             name: _text(value, f"nulls.{name}")
             for name, value in _by_column(fields.get("nulls", {}), "nulls").items()
         }
-        return cls(text=text, equals=equals, ranges=ranges, nulls=nulls)
+        expression = fields.get("expression")
+        if expression is not None:
+            expression = _text(expression, "expression")
+        return cls(text=text, equals=equals, ranges=ranges, nulls=nulls, expression=expression)
 
     def to_json(self) -> dict[str, object]:
         """Return the filters as a JSON object, without the empty kinds.
@@ -408,7 +424,8 @@ class ViewFilters:
         -------
         dict[str, object]
             The kinds that have an entry, such as
-            ``{"ranges": {"f01": ["0.5", null]}}``; ``{}`` without a filter.
+            ``{"ranges": {"f01": ["0.5", null]}}``, and ``"expression"``
+            when it is set; ``{}`` without a filter.
         """
         kinds: dict[str, object] = {
             "text": dict(self.text),
@@ -416,7 +433,10 @@ class ViewFilters:
             "ranges": {name: list(bounds) for name, bounds in self.ranges.items()},
             "nulls": dict(self.nulls),
         }
-        return {kind: entries for kind, entries in kinds.items() if entries}
+        result: dict[str, object] = {kind: entries for kind, entries in kinds.items() if entries}
+        if self.expression is not None:
+            result["expression"] = self.expression
+        return result
 
 
 @dataclass(frozen=True)
@@ -433,7 +453,8 @@ class View:
     Notes
     -----
     The reader checks the columns: that they exist and that their kind takes
-    the sort and each filter (``ColumnInfo.filter``).
+    the sort and each filter (``ColumnInfo.filter``), and makes and checks
+    the expression filter with its ``compile_expression``.
     """
 
     sort: ViewSort | None = None

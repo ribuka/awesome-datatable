@@ -532,6 +532,31 @@ ribuka/ddviz の Viewer が、列の索引の上の「足した列だけ表示�
 - 読み出しの応答に `row_numbers` が無ければ、`cells` が無いときと同じく誤りにする（2-3 の E2E の route で作る応答にも `row_numbers` を足した）。理由：開発中で後方互換は要らない（AGENTS.md）。
 - 検査：`tests/e2e/test_large_sort_filter.py`（縦長 1,000,000 行）。`Sort descending` で一番上が最大値・行番号がその元の位置・下向きの印、`kind` の値を 1 つ選んで `Apply` で角が `<件数> of 1000000 rows`・列名の計算した色が `--dt-accent` と同じ・`Clear filter` で元に戻る、下書きが閉じても残る、`/large/read` を保留すると `Sorting…` と `Cancel` が出て `Cancel` で取り消しが送られ前に戻る、400 と 500 で `Failed to apply the sort or filter.` が出て前に戻る（500 では 300ms を過ぎても `Sorting…` に変わらない）。名前が `constructor`・`__proto__` の列のメニューで値を選んで `Apply` すると、その列のフィルタだけが送られる。保留した route は `held_routes` に、400 のコンソールのエラーは `expected_console_errors` に入れる。デモ（`tests/e2e/large_demo_app.py`）の `/large/read` は `read` の `ValueError` も 400 にした。
 
+## 式のフィルタ（#59）
+
+ribuka/ddviz の Viewer で、列ごとのフィルタでは書けない行の絞り込み（`or`、列どうしの比べ合いなど）を polars の式で書くために足した。
+
+前提（ユーザー判断、または Issue の [auto] の決定）：行の数と順を変える加工にはせず、部品の view の中の「式のフィルタ」にする（Viewer の土台の行番号・足した列のファイルを崩さない）。式を polars の式にするのはアプリが渡す `compile_expression` で、部品は文字列を評価しない（任意の文字列を評価すると任意のコードが動く。許可した関数だけの検査は ddviz 側にある）。列ごとのフィルタとは AND。式は 1 つ（式の中で `&`・`|` で組める）。
+
+- 状態の JSON：`ViewFilters.expression: str | None`（`filters` の `"expression"`。文字列か `null`）。前後の空白を除き、空白だけなら無い（`None`）。`__bool__`・`to_json`・`from_json` に入れた。`columns()` は列ごとのフィルタの列だけを返す（式の使う列は `compile_expression` しか知らない）。
+- 読み手：`LargeTableReader.__init__` の `compile_expression: Callable[[str], pl.Expr] | None = None`。`expression_filter(view)` が式を作って検査し、`read` と `column_stats` の両方が呼ぶ。断りはすべて `ValueError`（アプリが 400 にする）。
+  - 関数が無い：`Expression filters are not available.`
+  - 関数の `ValueError`：その文のまま（投げ直さずにそのまま上げる）。
+  - [auto] polars が式を評価できない（無い列、比べられない型、正規表現の誤りなど）：`The expression filter cannot be used: <polars の文の 1 行目>`。理由：polars 2.0.0 では無い列が `ColumnNotFoundError`、文字列と数の比較が `ComputeError` で、どちらも `ValueError` ではなく、アプリの 400 の道に乗らない。
+  - Boolean の 1 列でない：`The expression filter must give true or false (it gives <型>).`。型は表の見出しと同じ `dtype_label`（`i64` など）。[auto] 2 列以上を返す式（`pl.col("a", "c") > 0` など）は `(it gives 2 columns)`。理由：`filter` に複数列の式を渡したときの意味を部品が決めない。
+  - [auto] 検査は表のスキーマの空の `LazyFrame` で式を `collect` して行う。理由：スキーマを求めるだけ（`collect_schema`）では文字列と数の比較が通ってしまい、行を読むときに初めて polars の誤り（500）になる。空のフレームなら行を読まずに型の誤りまで出る。最悪の場合、空のフレームでだけ誤りになる式を断る（見つかっていない）。行を読む途中の polars の誤りは `ValueError` にしない（ファイルの読めない誤りと見分けられない）。
+- 絞り方：列ごとのフィルタの条件（`filter_condition`）と式を `&` で結び、`with_row_index` の後の 1 回の `filter` にする。式は入力の全行の上で評価される（`pl.col("a") > pl.col("a").mean()` のような式も、polars で同じ式で絞った行と同じ）。null になった行は落ちる（polars の `filter` と同じ）。並べ替えは絞った後の行に効く。
+- [auto] 選ぶ列：式があるときは列を選ばず、全部の列に行番号を足す（行番号の名前は全部の列の名前とぶつからないように `_` を足す）。理由：式の使う列は分からない（`meta.root_names()` は正規表現の列名や `pl.all()` を名前にしない）。polars の射影の押し下げで、実際に読むのはクエリが使う列だけになる（`explain()` で `PROJECT 2/3 COLUMNS` を確かめた）。式が無いときは今まで通り使う列だけを選ぶ。
+- キャッシュ：キーの `filters` に式の文字列をそのまま入れる（`View.to_json()` に入るので、キーの作り方は変えていない）。同じ文字列（前後の空白を除いたもの）なら同じキャッシュを使い、違えば別のファイル。`CACHE_FORMAT` は変えない（式の無い view のキーは前と同じ）。
+- [auto] 集計：列の集計は全行のまま（求め直さない）で、式は印（`in_filter`）を付けない。`column_stats` は式の検査だけをする。理由：Issue の「今のフィルタと同じ」に合わせた。今の列ごとのフィルタも集計を絞らず印を付けるだけで、式は 1 つの列のフィルタではないので付ける印が無い。式ごとに集計を数え直すと、列ごとの集計の保持（読み手の一生で 1 回）を崩す。
+- 画面（`large_table.js`）：
+  - 状態に `expression`（文字列か `null`）を足した（`filters` の中ではなく横に持ち、`viewJson` で `filters.expression` にする）。`hasFilters` は式も数える（角の `<行数> of <全行数> rows`、`Filtering…`、行番号の列は今のフィルタと同じ出し方）。列のメニューの変更（並べ替え・フィルタ）は式を保つ。集計の保持のキーには式を入れない（集計が変わらないので）。
+  - ハンドルの `setExpressionFilter(text | null)`：今の状態の式を替えて一番上から読み直す（`applyView`）。前後の空白を除き、空白だけと `null` は式を外す。文字列でも `null` でもなければ `TypeError`。[auto] 表の情報の届く前に呼ばれたら、`ready` の後に効かせる。部品に式を打つ欄は作らない。
+  - ハンドルの `expressionFilter()`：今の状態の式か `null`。
+  - [auto] `mountLargeTable` の省略できる `options.onError(message)`。理由：ddviz は表を作るときに 1 度だけ渡せばよく、`setExpressionFilter` の呼ぶたびに渡さなくてよい。呼ぶのは、`setExpressionFilter`（式を付けるもの）で変えた状態の最初の読み出しが 400 で断られたときだけ。400 の本文の `{"error": ...}` を読んで渡す（読めなければ `Error` の文）。`onError` が投げた誤りは `console.error` に出す。
+  - [auto] 断られたら（400）：前の状態に戻し、前の状態に式があればそれも外して読み直す（Issue の「式を外した view に戻し」）。理由：ddviz の画面は `expressionFilter()` が `null` になったことで「式が効いていない」と分かる。前の式に戻すと、アプリは別の式が残っていることを知る手段が要る。`onError` が無ければ今の出し方（`Failed to apply the sort or filter.`）。400 以外の失敗と、式を付けない変更の 400 は今まで通り（前の状態に戻すだけ）。
+- 検査：`tests/test_large_expression.py`（2 つのファイル・4 行ずつの行グループで、`(a > 1) | (b == "x")`・`a > c`・null を含む列の式を、列ごとのフィルタあり・なし、並べ替えあり・なしで読み、`pl.scan_parquet(...).filter(...)` と行番号と値を比べる。断りの文、式ごとのキャッシュ、同じ式のキャッシュの再利用、集計が変わらないこと）、`tests/test_large_messages.py`（JSON）、`tests/e2e/test_large_expression_filter.py`（デモの `demo_compile_expression` は `<列> <演算子> <数>` だけを受ける。`setExpressionFilter("row < 10")` で角が `10 of 1000000 rows`・`null` で戻る、列のメニューのフィルタと AND、断られる式で `onError` に文が渡り式の無い状態に戻る、`onError` の無い表では `Failed to apply the sort or filter.`）。
+
 ## 今の表と共有する部分
 
 - 共有するのは見た目（`--dt-*` の CSS 変数）とフィルタ・検索の意味（`filter_expression`、整数の範囲での比較 `bound_condition`、型の表 `dtypes.py`）。（ユーザー判断）

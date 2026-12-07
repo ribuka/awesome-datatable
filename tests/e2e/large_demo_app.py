@@ -4,7 +4,8 @@ It is only for the tests: one page that mounts ``large_table.js`` over a
 ``LargeTableReader`` with ``column_index.js`` on its left, a page that shows the
 htmx table of ``demo_app`` above the large table (``/theme``), the routes of the
 reader (``/large/info``, ``/large/read``, ``/large/stats``, ``/large/cancel``),
-and the static files of both packages and htmx. Run by hand over Parquet files with
+and the static files of both packages and htmx. ``demo_compile_expression``
+is the ``compile_expression`` of the readers it serves. Run by hand over Parquet files with
 ``uv run --directory tests/e2e -m large_demo_app <file>... --cache-dir <dir>``
 (the paths are read from ``tests/e2e``).
 """
@@ -13,7 +14,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import operator
 import os
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -64,6 +67,16 @@ VERY_WIDE_COLUMNS = 100_000
 # tell apart (no name holds another).
 TEN_COLUMN_NAMES = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
 TEN_COLUMNS = len(TEN_COLUMN_NAMES)
+# The only form of expression that demo_compile_expression takes.
+EXPRESSION_FORM = re.compile(r"(?P<column>\w+)\s*(?P<operator>[<>]=?|==|!=)\s*(?P<number>-?\d+(?:\.\d+)?)")
+EXPRESSION_OPERATORS = {
+    "<": operator.lt,
+    "<=": operator.le,
+    ">": operator.gt,
+    ">=": operator.ge,
+    "==": operator.eq,
+    "!=": operator.ne,
+}
 
 PAGE = f"""<!doctype html>
 <html lang="en">
@@ -90,11 +103,13 @@ PAGE = f"""<!doctype html>
     import {{ mountLargeTable }} from "{LARGE_STATIC_URL}/large_table.js";
     import {{ mountColumnIndex }} from "{LARGE_STATIC_URL}/column_index.js";
 
+    window.largeTableErrors = [];
     window.largeTable = mountLargeTable(document.getElementById("table"), {{
       infoUrl: "{INFO_URL}",
       readUrl: "{READ_URL}",
       statsUrl: "{STATS_URL}",
       cancelUrl: "{CANCEL_URL}",
+      onError: (message) => window.largeTableErrors.push(message),
     }});
     window.columnIndex = mountColumnIndex(document.getElementById("index"), window.largeTable);
   </script>
@@ -225,6 +240,34 @@ def ten_columns_frame() -> pl.LazyFrame:
     return pl.LazyFrame({name: [position] * 3 for position, name in enumerate(TEN_COLUMN_NAMES)})
 
 
+def demo_compile_expression(text: str) -> pl.Expr:
+    """Return the polars expression of an expression filter of the demo.
+
+    It takes only ``<column> <operator> <number>``, as an application would
+    check the text of its users before making an expression of it.
+
+    Parameters
+    ----------
+    text : str
+        Text of the expression filter, such as ``"row < 10"``.
+
+    Returns
+    -------
+    pl.Expr
+        The comparison of the column with the number.
+
+    Raises
+    ------
+    ValueError
+        If the text is not of that form.
+    """
+    found = EXPRESSION_FORM.fullmatch(text)
+    if found is None:
+        raise ValueError(f"Only <column> <operator> <number> is allowed, not {text!r}.")
+    number = float(found["number"]) if "." in found["number"] else int(found["number"])
+    return EXPRESSION_OPERATORS[found["operator"]](pl.col(found["column"]), number)
+
+
 def _reader(request: Request) -> LargeTableReader:
     """Return the reader of the app serving a request."""
     return request.app.state.reader
@@ -294,7 +337,7 @@ async def read(request: Request) -> JSONResponse:
     JSONResponse
         ``ReadResponse`` or ``CancelledResponse`` as JSON, or status 400 with
         the error for an invalid request (also a sort or filter that does
-        not fit the table).
+        not fit the table, and a rejected expression filter).
     """
     try:
         read_request = ReadRequest.from_json(json.loads(await request.body()))
@@ -399,7 +442,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--port", type=int, default=8000)
     arguments = parser.parse_args(argv)
     reader = LargeTableReader(
-        [os.fspath(path) for path in arguments.files], cache_dir=arguments.cache_dir
+        [os.fspath(path) for path in arguments.files],
+        cache_dir=arguments.cache_dir,
+        compile_expression=demo_compile_expression,
     )
     uvicorn.run(create_large_app(reader), host="127.0.0.1", port=arguments.port)
 
