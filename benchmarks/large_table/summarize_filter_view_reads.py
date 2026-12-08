@@ -17,7 +17,8 @@ the threshold by the rule of the Issue (#61):
 The R0 rows are only recorded. A run that stopped (its first 10 reads all
 over 1 second, or 11 reads over 1 second, which puts the p95 over 1 second),
 or that was not run because R0 of the same fraction and seed stopped, counts
-as over 1 second.
+as over 1 second. Any other missing result file stops the script with exit
+status 1, naming the file.
 """
 
 import argparse
@@ -94,6 +95,32 @@ class Row:
         return self.median_p95 <= LIMIT_SECONDS
 
 
+def skipped(results: Path, fraction: str, variant: str, seed: int) -> bool:
+    """Return whether ``run_filter_view_reads`` did not run a run on purpose.
+
+    Parameters
+    ----------
+    results : Path
+        Directory of the result files.
+    fraction : str
+        Upper bound of ``f00``.
+    variant : str
+        ``"R0"`` or ``"R3"``.
+    seed : int
+        Seed of the positions.
+
+    Returns
+    -------
+    bool
+        ``True`` only for R3 when the R0 run of the same fraction and seed
+        exists and stopped (its p95 is over 1 second).
+    """
+    if variant == READ_AHEADS[0]:
+        return False
+    smaller, _ = result_paths(results, fraction, READ_AHEADS[0], seed)
+    return smaller.exists() and bool(json.loads(smaller.read_text())["stopped"])
+
+
 def load(results: Path) -> dict[tuple[str, str], Row]:
     """Read the result files of every fraction and read-ahead.
 
@@ -106,6 +133,12 @@ def load(results: Path) -> dict[tuple[str, str], Row]:
     -------
     dict[tuple[str, str], Row]
         The summary keyed by ``(fraction, variant)``.
+
+    Raises
+    ------
+    FileNotFoundError
+        If a result file is missing, unless it is R3 skipped because R0 of
+        the same fraction and seed stopped (``skipped``).
     """
     rows = {}
     for fraction in FRACTIONS:
@@ -115,6 +148,8 @@ def load(results: Path) -> dict[tuple[str, str], Row]:
             for seed in SEEDS:
                 reads_path, memory_path = result_paths(results, fraction, variant, seed)
                 if not reads_path.exists():
+                    if not skipped(results, fraction, variant, seed):
+                        raise FileNotFoundError(f"no result of a run that was not skipped: {reads_path}")
                     p50.append(math.inf)
                     p95.append(math.inf)
                     over += 1
@@ -207,12 +242,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns
     -------
     int
-        Exit status 0.
+        Exit status: 0, or 1 when a result file is missing (``load``).
     """
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--results", type=Path, default=RESULTS_DIR)
     args = parser.parse_args(argv)
-    rows = load(args.results)
+    try:
+        rows = load(args.results)
+    except FileNotFoundError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
     print(table(rows))
     print()
     for fraction in FRACTIONS:
