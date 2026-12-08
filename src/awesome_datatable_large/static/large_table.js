@@ -84,10 +84,16 @@ const MAX_SCROLL_PX = 8_000_000;
 // (R3 in docs/spec.md).
 const READ_AHEAD_ROWS = 1000;
 const READ_AHEAD_COLUMNS = 50;
-// No read-ahead (R0) while the table is sorted or filtered, when the rows are
-// read by their row numbers (docs/spec.md, "並べ替えた順の読み出し（2-6）").
+// No read-ahead (R0) while the table is sorted, for the first read of a new
+// state, and while a filter keeps a smaller share of the rows than
+// FILTER_READ_AHEAD_MIN_FRACTION, when the rows are read by their row numbers
+// (docs/spec.md, "並べ替えた順の読み出し（2-6）").
 const VIEW_READ_AHEAD_ROWS = 0;
 const VIEW_READ_AHEAD_COLUMNS = 0;
+// Share of the table's rows (the state's rows / the table's rows) from which
+// a filter with no sort reads ahead as much as the table with no state (R3),
+// after the first answer of the state (docs/spec.md, "フィルタだけの先読み").
+const FILTER_READ_AHEAD_MIN_FRACTION = 0.01;
 // How long the first answer after a change of the sort or filters may take
 // before the status line shows that it is on its way, with a Cancel button.
 const SLOW_VIEW_MS = 300;
@@ -961,8 +967,9 @@ export function mountLargeTable(root, options) {
       stopInflight();
     }
     const active = isActive(viewState);
-    const aheadRows = active ? VIEW_READ_AHEAD_ROWS : READ_AHEAD_ROWS;
-    const aheadColumns = active ? VIEW_READ_AHEAD_COLUMNS : READ_AHEAD_COLUMNS;
+    const ahead = readsAhead(stale);
+    const aheadRows = ahead ? READ_AHEAD_ROWS : VIEW_READ_AHEAD_ROWS;
+    const aheadColumns = ahead ? READ_AHEAD_COLUMNS : VIEW_READ_AHEAD_COLUMNS;
     // The rows of a new state are not known yet; the server cuts the range.
     const lastRow = stale ? view.rows[1] + aheadRows : Math.min(rowsAxis.count, view.rows[1] + aheadRows);
     lastReadSeq = ++lastSeq;
@@ -999,6 +1006,27 @@ export function mountLargeTable(root, options) {
       })
       .then((data) => receive(request, data))
       .catch((error) => fail(request, error));
+  }
+
+  /**
+   * Return whether a read of the current state reads ahead (R3) or reads only
+   * the range in view (R0).
+   *
+   * @param {boolean} stale Whether the state has no answer yet, so that the
+   *   number of its rows is not known.
+   * @returns {boolean} True with no sort or filter, and with a filter but no
+   *   sort that keeps at least FILTER_READ_AHEAD_MIN_FRACTION of the table's
+   *   rows; false with a sort, for the first read of a state, and for a table
+   *   without rows.
+   */
+  function readsAhead(stale) {
+    if (!isActive(viewState)) {
+      return true;
+    }
+    if (viewState.sort !== null || stale || info.total_rows === 0) {
+      return false;
+    }
+    return rowsAxis.count / info.total_rows >= FILTER_READ_AHEAD_MIN_FRACTION;
   }
 
   /**
