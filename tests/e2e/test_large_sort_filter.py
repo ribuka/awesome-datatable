@@ -21,8 +21,16 @@ from awesome_datatable.formatting import format_value
 
 pytestmark = pytest.mark.e2e
 
-# Positions of the tall demo table's columns.
-VALUE, KIND = 1, 6
+# Positions of the tall demo table's columns, and their number.
+ROW, VALUE, KIND = 0, 1, 6
+TALL_COLUMNS = 7
+# Rows read above and below and columns read on each side of the view with
+# read-ahead (READ_AHEAD_ROWS and READ_AHEAD_COLUMNS of large_table.js), and the
+# share of the rows from which a filter with no sort reads ahead
+# (FILTER_READ_AHEAD_MIN_FRACTION).
+READ_AHEAD_ROWS = 1000
+READ_AHEAD_COLUMNS = 50
+FILTER_READ_AHEAD_MIN_FRACTION = 0.01
 # The kind chosen in the filter, and its rows (``kind-<row % TALL_KINDS>``).
 CHOSEN = 3
 CHOSEN_ROWS = len(range(CHOSEN, TALL_ROWS, TALL_KINDS))
@@ -350,3 +358,119 @@ def test_a_column_named_like_an_object_property_is_filtered(
     _wait_for(page, lambda: any("view" in body for body in reads))
     view = next(body["view"] for body in reads if "view" in body)
     assert view == {"sort": None, "filters": {"equals": {name: ["v1"]}}}
+
+
+def _rows_in_view(page: Page) -> list[int]:
+    """Return the range ``[first, stop)`` of the rows in view, from the drawn lines."""
+    indexes = page.locator('.dt-large-grid [role="row"]:not([aria-rowindex="1"])').evaluate_all(
+        "(rows) => rows.map((row) => Number(row.getAttribute('aria-rowindex')))"
+    )
+    return [min(indexes) - 2, max(indexes) - 1]
+
+
+def _filter_rows_up_to(page: Page, maximum: int) -> None:
+    """Keep the rows whose ``row`` is at most a value, wait for the count, and close the menu."""
+    menu = _open_menu(page, "row")
+    menu.get_by_role("textbox", name="Maximum of row").fill(str(maximum))
+    menu.get_by_role("button", name="Apply").click()
+    expect(_corner(page)).to_have_text(f"{maximum + 1} of {TALL_ROWS} rows")
+    page.keyboard.press("Escape")
+    expect(menu).to_be_hidden()
+
+
+def _scroll_down(page: Page, reads: list[dict], pixels: int) -> dict:
+    """Scroll the table down, wait for the read it sends and its answer, and return the read."""
+    count = len(reads)
+    page.locator(".dt-large-scroll").evaluate(f"(box) => {{ box.scrollTop += {pixels}; }}")
+    _wait_for(page, lambda: len(reads) > count)
+    expect(page.locator("#table")).not_to_have_attribute("aria-busy", "true")
+    return reads[-1]
+
+
+def _expect_row_shown(page: Page, row: int) -> None:
+    """Expect a row of a state that keeps the first rows: its ``row`` and its row number are its position."""
+    expect(_cell(page, row, ROW)).to_have_text(str(row))
+    expect(_row_number(page, row)).to_have_text(str(row))
+
+
+def test_a_filter_keeping_many_rows_reads_ahead_after_its_first_answer(
+    page: Page, large_server_url: str
+) -> None:
+    """A filter with no sort keeping half the rows reads 1,000 rows and 50 columns around the view once it has answered."""
+    # Narrow, so that the view has fewer columns than the table.
+    page.set_viewport_size({"width": 600, "height": 720})
+    reads = _bodies(page, READ_URL)
+    page.goto(large_server_url)
+    page.evaluate("() => window.largeTable.ready")
+    _show_first_rows(page)
+    kept = TALL_ROWS // 2
+    assert kept / TALL_ROWS >= FILTER_READ_AHEAD_MIN_FRACTION
+
+    _filter_rows_up_to(page, kept - 1)
+
+    first = next(body for body in reads if "view" in body)
+    assert first["rows"] == [0, _rows_in_view(page)[1]]
+    columns = first["columns"]
+    assert columns[1] < TALL_COLUMNS
+
+    read = _scroll_down(page, reads, 20_000)
+
+    view = _rows_in_view(page)
+    assert view[0] > 0
+    assert read["view"] == {"sort": None, "filters": {"ranges": {"row": [None, str(kept - 1)]}}}
+    assert read["rows"] == [max(0, view[0] - READ_AHEAD_ROWS), min(kept, view[1] + READ_AHEAD_ROWS)]
+    assert read["columns"] == [
+        max(0, columns[0] - READ_AHEAD_COLUMNS),
+        min(TALL_COLUMNS, columns[1] + READ_AHEAD_COLUMNS),
+    ]
+    _expect_row_shown(page, view[0])
+
+
+def test_a_sort_reads_only_the_rows_in_view(page: Page, large_server_url: str) -> None:
+    """With a sort, with or without a filter, reads after the first one ask for the rows in view only."""
+    reads = _bodies(page, READ_URL)
+    _open(page, large_server_url)
+    _show_first_rows(page)
+    _open_menu(page, "value").get_by_role("button", name="Sort descending").click()
+    expect(_row_number(page, 0)).to_have_text(str(TALL_ROWS - 1))
+    page.keyboard.press("Escape")
+
+    read = _scroll_down(page, reads, 20_000)
+
+    view = _rows_in_view(page)
+    assert view[0] > 0
+    assert read["rows"] == view
+    expect(_row_number(page, view[0])).to_have_text(str(TALL_ROWS - 1 - view[0]))
+    expect(_cell(page, view[0], ROW)).to_have_text(str(TALL_ROWS - 1 - view[0]))
+
+    kept = TALL_ROWS // 2
+    _filter_rows_up_to(page, kept - 1)
+    first = next(body for body in reads if body.get("view", {}).get("filters"))
+    assert first["rows"] == [0, _rows_in_view(page)[1]]
+
+    read = _scroll_down(page, reads, 20_000)
+
+    view = _rows_in_view(page)
+    assert view[0] > 0
+    assert read["view"]["sort"] == {"column": "value", "descending": True}
+    assert read["rows"] == view
+    expect(_row_number(page, view[0])).to_have_text(str(kept - 1 - view[0]))
+    expect(_cell(page, view[0], ROW)).to_have_text(str(kept - 1 - view[0]))
+
+
+def test_a_filter_keeping_few_rows_reads_only_the_rows_in_view(page: Page, large_server_url: str) -> None:
+    """A filter with no sort keeping a share of the rows below the threshold reads the rows in view only."""
+    reads = _bodies(page, READ_URL)
+    _open(page, large_server_url)
+    _show_first_rows(page)
+    kept = TALL_ROWS // 1000
+    assert kept / TALL_ROWS < FILTER_READ_AHEAD_MIN_FRACTION
+
+    _filter_rows_up_to(page, kept - 1)
+    read = _scroll_down(page, reads, 600)
+
+    view = _rows_in_view(page)
+    assert view[0] > 0
+    assert read["view"] == {"sort": None, "filters": {"ranges": {"row": [None, str(kept - 1)]}}}
+    assert read["rows"] == view
+    _expect_row_shown(page, view[0])

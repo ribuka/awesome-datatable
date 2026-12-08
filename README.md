@@ -1087,11 +1087,19 @@ app.mount("/static/large", StaticFiles(directory=STATIC_DIR), name="large")
   shows the number of rows: `<rows> rows`, or `<rows of the view> of <rows> rows`
   while a filter is in use.
 - It reads the rows and columns in view widened by 1,000 rows above and
-  below and 50 columns on each side (only the range in view, with no read-ahead,
-  while a sort or filter is in use), cut at the table's ends, unless the
+  below and 50 columns on each side, cut at the table's ends, unless the
   range in view is held already or on its way. It keeps only the last
   range received. Before sending a new read while one is on its way, it
   aborts that `fetch` and posts its `seq` to `cancelUrl`.
+- It reads only the range in view, with no read-ahead, while a sort is in
+  use, for the first read after the sort or filters change (the number of
+  rows of the new state is not known yet), and while a filter with no sort
+  keeps less than 1% of the table's rows (`FILTER_READ_AHEAD_MIN_FRACTION`
+  in `large_table.js`: the state's rows over the table's rows). A filter
+  with no sort that keeps 1% of the rows or more reads ahead as above once
+  its first answer has arrived. Reading rows of a state by their row
+  numbers is slow when they are scattered over the file, so the share was
+  chosen by measurement (`docs/spec.md`, "フィルタだけの先読み").
 - A response whose `seq` is not the latest is dropped, and so is
   `{"cancelled": true}`. A read that fails (a status other than 2xx, a
   network error, or a body that is not JSON) is logged with
