@@ -21,6 +21,7 @@ missing result file stops the script with exit status 1, naming the file.
 
 import argparse
 import json
+import math
 import statistics
 import sys
 from collections.abc import Sequence
@@ -148,7 +149,11 @@ class Plan:
             Seconds; ``None`` for a plan that makes its copies before it
             reads.
         """
-        return None if self.building is None else statistics.median(self.building.values("p95"))
+        if self.building is None:
+            return None
+        return statistics.median(
+            percentile_95(building_times(record)) for record in self.building.records
+        )
 
     def misses(self) -> list[str]:
         """Return the conditions of rule 1 the plan does not meet.
@@ -169,6 +174,54 @@ class Plan:
         if building is not None and building > BUILDING_LIMIT_SECONDS:
             missed.append(f"p95 while making {_ms(building)} ms > 1200 ms")
         return missed
+
+
+def building_times(record: dict[str, object]) -> list[float]:
+    """Return the times of the reads of a run that started while copies were made.
+
+    Parameters
+    ----------
+    record : dict[str, object]
+        The result file of a ``building`` run of plan E.
+
+    Returns
+    -------
+    list[float]
+        Seconds of each read that started while copies asked for were not
+        made yet: ``pending_before`` of the read, or, in result files made
+        before it was recorded, ``pending`` at the end of the read before
+        (only the loop of the benchmark runs between the two). The first
+        read always started while the copies of the first request were
+        made.
+    """
+    reads = record["reads"]
+    assert isinstance(reads, list)
+    times = []
+    for index, read in enumerate(reads):
+        if "pending_before" in read:
+            making = read["pending_before"] > 0
+        else:
+            making = index == 0 or reads[index - 1]["pending"] > 0
+        if making:
+            times.append(float(read["seconds"]))
+    return times
+
+
+def percentile_95(seconds: list[float]) -> float:
+    """Return the 95th percentile of any number of reads.
+
+    Parameters
+    ----------
+    seconds : list[float]
+        Times of the reads; at least one.
+
+    Returns
+    -------
+    float
+        The ``ceil(0.95 * n)``-th smallest time, which is the 190th of 200
+        as ``read_ranges.p95``.
+    """
+    return sorted(seconds)[math.ceil(0.95 * len(seconds)) - 1]
 
 
 def _runs(results: Path, plan: str, mode: str) -> Runs:
@@ -302,7 +355,12 @@ def table(plans: dict[str, Plan]) -> str:
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for plan in plans.values():
-        building = "-" if plan.building is None else _spread(plan.building.values("p95"))
+        if plan.building is None:
+            building = "-"
+        else:
+            times = [building_times(record) for record in plan.building.records]
+            counts = "・".join(str(len(run)) for run in times)
+            building = f"{_spread([percentile_95(run) for run in times])}（{counts} 回）"
         missed = plan.misses()
         lines.append(
             f"| {plan.plan}：{NAMES[plan.plan]}"

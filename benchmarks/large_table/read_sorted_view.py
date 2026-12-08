@@ -25,7 +25,11 @@ file. The reader is ``sorted_copy.SortedCopyReader`` with the plan given
 - ``building`` (plan E): as ``read``, but with a new, empty cache directory:
   after the first read (not timed), which starts the copies of its 50
   columns, it reads the 200 ranges at once, while the copies are made. Each
-  read records how many of its columns it took from copies.
+  read of plan E records the copies asked for and not made yet when it
+  starts (``pending_before``) and when it ends (``pending``), and how many of
+  its columns it took from copies (``copied``);
+  ``summarize_sorted_view_reads`` takes the p95 of the reads that started
+  while copies were being made.
 """
 
 import argparse
@@ -233,6 +237,7 @@ def read(
                 columns=(column, column + READ_COLUMNS),
                 view=sorted_view(),
             )
+            pending = reader.copies_pending() if plan == "E" else 0
             start = time.perf_counter()
             response = read_once(reader, request)
             seconds = time.perf_counter() - start
@@ -243,6 +248,7 @@ def read(
                 "shape": [response.rows[1] - response.rows[0], len(response.columns)],
             }
             if plan == "E":
+                record["pending_before"] = pending
                 record["copied"] = reader.last_copied
                 record["pending"] = reader.copies_pending()
             reads.append(record)
