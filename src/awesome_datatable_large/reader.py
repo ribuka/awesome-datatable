@@ -65,6 +65,11 @@ EXPRESSION_RESULT = "__expression__"
 # Rows between two row numbers of a view that are still read as one slice of
 # the table (docs/spec.md, "並べ替えた順の読み出し（2-6）").
 SLICE_GAP = 1024
+# Rows of a row group of the copy of the table that sorted views read their
+# rows from (docs/spec.md, "並べ替えた順の写し（#57）").
+COPY_ROW_GROUP = 16_384
+# Last part of the name of a copy of the table, after its two hashes.
+COPY_SUFFIX = ".copy.parquet"
 
 # The filters each kind of column takes (``ColumnInfo.filter``), as the data
 # table's ``FILTER_PREFIXES``.
@@ -211,6 +216,109 @@ def _cut(span: tuple[int, int], total: int) -> tuple[int, int]:
     return min(span[0], total), min(span[1], total)
 
 
+# Locks of the renaming of the copies, one per table and cache directory,
+# shared by every reader of the process (``_publish_lock``).
+_PUBLISH_LOCKS: dict[str, threading.Lock] = {}
+_PUBLISH_LOCKS_LOCK = threading.Lock()
+
+
+def _publish_lock(path: Path) -> threading.Lock:
+    """Return the lock of the renaming of the copies of a table.
+
+    Parameters
+    ----------
+    path : Path
+        A copy (``LargeTableReader.copy_path``).
+
+    Returns
+    -------
+    threading.Lock
+        The same lock for every copy of the same table (source hash) in the
+        same directory, in every reader of the process.
+    """
+    key = os.path.normcase(os.path.abspath(path.parent / path.name.split(".", 1)[0]))
+    with _PUBLISH_LOCKS_LOCK:
+        return _PUBLISH_LOCKS.setdefault(key, threading.Lock())
+
+
+def _is_current(reader: LargeTableReader, path: Path) -> bool:
+    """Return whether a copy is still the copy of the reader's files.
+
+    Parameters
+    ----------
+    reader : LargeTableReader
+        The reader that made it.
+    path : Path
+        The copy.
+
+    Returns
+    -------
+    bool
+        Whether ``copy_path`` is ``path`` now; ``False`` when the files
+        cannot be read.
+    """
+    try:
+        return reader.copy_path() == path
+    except OSError:
+        return False
+
+
+def _digest(value: object) -> str:
+    """Return the SHA-256 of a JSON value, as the names of the caches use it.
+
+    Parameters
+    ----------
+    value : object
+        A value ``json.dumps`` writes.
+
+    Returns
+    -------
+    str
+        The hash in hex of the JSON (keys sorted, no spaces, UTF-8).
+    """
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _temporary_of(path: Path) -> Path:
+    """Return a new temporary file beside a cache or a copy.
+
+    Parameters
+    ----------
+    path : Path
+        The file to make.
+
+    Returns
+    -------
+    Path
+        ``<name without .parquet>.<16 random hex digits>.tmp`` in the same
+        directory.
+    """
+    return path.with_name(f"{path.name.removesuffix('.parquet')}.{secrets.token_hex(8)}.tmp")
+
+
+def _remove_older_copies(path: Path) -> None:
+    """Remove the copies of older versions of the same table beside a new copy.
+
+    Parameters
+    ----------
+    path : Path
+        A copy just made (``LargeTableReader.copy_path``).
+
+    Notes
+    -----
+    The copies of a table share the source hash, the first part of their
+    name, and differ in the version hash. Only files of that form in the
+    same directory (``cache_dir``) are removed; a file that cannot be
+    removed (for example one another reader still reads) is left.
+    """
+    source = path.name.split(".", 1)[0]
+    for older in path.parent.glob(f"{source}.*{COPY_SUFFIX}"):
+        if older.name != path.name and len(older.name.split(".")) == 4:
+            with contextlib.suppress(OSError):
+                older.unlink()
+
+
 def _wait_for_end(query: InProcessQuery) -> None:
     """Wait for a query nobody waits for to end, and drop its result or error.
 
@@ -311,6 +419,12 @@ class LargeTableReader:
         expression, raising ``ValueError`` with a message for the user when
         the text is not allowed. The reader never evaluates the text itself.
         ``None`` rejects every view with an expression filter.
+    prebuild_copy : bool
+        When to make the copy of the table that sorted views read their
+        rows from (``copy_path``): ``True`` (the default) starts making it
+        in a background thread here, and sorted reads read the table itself
+        until it is made; ``False`` makes it in the first sorted read, which
+        ``cancel`` stops as the making of a cache.
 
     Raises
     ------
@@ -324,7 +438,8 @@ class LargeTableReader:
     Notes
     -----
     The schema and the number of rows are read once here; ``info`` returns
-    them without reading the table again.
+    them without reading the table again. Call ``close`` to stop the making
+    of the copy in the background (for example when the application ends).
     """
 
     def __init__(
@@ -334,6 +449,7 @@ class LargeTableReader:
         cache_dir: str | os.PathLike[str],
         cache_key: str | None = None,
         compile_expression: Callable[[str], pl.Expr] | None = None,
+        prebuild_copy: bool = True,
     ) -> None:
         paths: list[str] | None = None
         if isinstance(source, pl.LazyFrame):
@@ -379,6 +495,17 @@ class LargeTableReader:
         # and the others for the same view wait for it.
         self._cache_locks: dict[str, threading.Lock] = {}
         self._cache_locks_lock = threading.Lock()
+        # The copy of the table: whether it is made in the background, the
+        # names of the copies already tried here (made, being made, or
+        # failed, so that a failed one is not made again by every read), the
+        # making in the background (its query, which ``close`` stops), and
+        # its threads.
+        self._prebuild_copy = prebuild_copy
+        self._copies_tried: set[str] = set()
+        self._background = _Running()
+        self._background_threads: list[threading.Thread] = []
+        if prebuild_copy:
+            self._start_copy()
 
     @property
     def cache_dir(self) -> Path:
@@ -558,13 +685,66 @@ class LargeTableReader:
             for path in self._paths:
                 stat = os.stat(path)
                 source.append([path, stat.st_size, stat.st_mtime_ns])
-        key = json.dumps(
-            {"format": CACHE_FORMAT, "source": source, **view.to_json()},
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        )
-        return self._cache_dir / f"{hashlib.sha256(key.encode()).hexdigest()}.parquet"
+        key = {"format": CACHE_FORMAT, "source": source, **view.to_json()}
+        return self._cache_dir / f"{_digest(key)}.parquet"
+
+    def copy_path(self) -> Path:
+        """Return the file that holds, or will hold, the copy of the table.
+
+        Sorted views read their rows from this copy: every column of the
+        table in the table's order, written again with row groups of
+        ``COPY_ROW_GROUP`` rows (zstd), so that reading one row decodes a
+        small row group (docs/spec.md, "並べ替えた順の写し（#57）"). One copy
+        serves every view of the table.
+
+        Returns
+        -------
+        Path
+            ``<cache_dir>/<source hash>.<version hash>.copy.parquet``. The
+            source hash is the SHA-256 of the JSON ``{"format", "paths"}``
+            (the absolute paths of the files in their order) or ``{"format",
+            "cache_key"}`` of a lazy frame; the version hash is that of
+            ``{"format", "source", "copy"}``, where ``source`` is that of
+            ``cache_path`` (with the sizes and modification times of the
+            files) and ``copy`` is ``{"row_group": COPY_ROW_GROUP}``. A
+            change of a file keeps the source hash and changes the version
+            hash.
+
+        Raises
+        ------
+        OSError
+            If a file of the table cannot be read (``os.stat``).
+        """
+        source: object
+        if self._paths is None:
+            source = self._cache_key
+            owner: dict[str, object] = {"format": CACHE_FORMAT, "cache_key": self._cache_key}
+        else:
+            source = []
+            for path in self._paths:
+                stat = os.stat(path)
+                source.append([path, stat.st_size, stat.st_mtime_ns])
+            owner = {"format": CACHE_FORMAT, "paths": self._paths}
+        version = {"format": CACHE_FORMAT, "source": source, "copy": {"row_group": COPY_ROW_GROUP}}
+        return self._cache_dir / f"{_digest(owner)}.{_digest(version)}{COPY_SUFFIX}"
+
+    def close(self) -> None:
+        """Stop making the copy of the table in the background, and wait for it.
+
+        Returns once polars has stopped and the temporary file is removed (a
+        copy made already is kept). Reads go on after ``close``; a sorted
+        read whose copy is missing then reads the table itself, or makes the
+        copy when the reader was made with ``prebuild_copy=False``. Calling
+        it again does nothing.
+        """
+        with self._lock:
+            self._background.cancelled.set()
+            queries = list(self._background.queries)
+            threads = list(self._background_threads)
+        for query in queries:
+            query.cancel()
+        for thread in threads:
+            thread.join()
 
     def read(self, request: ReadRequest) -> ReadResponse | CancelledResponse:
         """Read a range of rows by a range of columns.
@@ -652,6 +832,13 @@ class LargeTableReader:
             path = self._cache(request.view, state, expression, running)
             if path is None:
                 return None
+            table = self._lazy
+            if request.view.sort is not None:
+                copy = self._copy_for_read(running)
+                if copy is False:
+                    return None
+                if copy is not None:
+                    table = pl.scan_parquet(copy)
             numbers = pl.scan_parquet(path)
             counted = self._wait(running, [numbers.select(pl.len())])
             if counted is None:
@@ -667,7 +854,14 @@ class LargeTableReader:
             if not row_numbers or not names:
                 cells = [[] for _ in names]
             else:
-                frame = self._read_rows(running, names, row_numbers)
+                try:
+                    frame = self._read_rows(running, table, names, row_numbers)
+                except FileNotFoundError:
+                    # The copy was removed by a copy of a newer version of
+                    # the files since this read found it: read the table.
+                    if table is self._lazy:
+                        raise
+                    frame = self._read_rows(running, self._lazy, names, row_numbers)
                 if frame is None:
                     return None
                 cells = [_cell_texts(frame.get_column(name)) for name in names]
@@ -682,20 +876,26 @@ class LargeTableReader:
         )
 
     def _read_rows(
-        self, running: _Running, names: list[str], row_numbers: list[int]
+        self,
+        running: _Running,
+        table: pl.LazyFrame,
+        names: list[str],
+        row_numbers: list[int],
     ) -> pl.DataFrame | None:
         """Read the rows of a view by their row numbers, in the view's order.
 
         The row numbers are sorted and cut into slices of rows less than
         ``SLICE_GAP`` apart (``runs``); each slice is read with
-        ``lazy.select(<columns>).slice(start, n)`` as a query of its own, all
-        at the same time, and the rows not asked for are dropped
+        ``table.select(<columns>).slice(start, n)`` as a query of its own,
+        all at the same time, and the rows not asked for are dropped
         (docs/spec.md, "並べ替えた順の読み出し（2-6）").
 
         Parameters
         ----------
         running : _Running
             The read, by which ``cancel`` stops its queries.
+        table : pl.LazyFrame
+            The table, or its copy (``copy_path``), in the table's order.
         names : list[str]
             Columns to read.
         row_numbers : list[int]
@@ -711,7 +911,7 @@ class LargeTableReader:
         row = _free_name(names)
         ordered = sorted(row_numbers)
         queries = [
-            self._lazy.select(names)
+            table.select(names)
             .slice(start, length)
             .with_row_index(row, offset=start)
             .with_columns(pl.col(row).cast(pl.UInt64))
@@ -727,6 +927,213 @@ class LargeTableReader:
             .join(found, on=row, how="left", maintain_order="left")
             .drop(row)
         )
+
+    def _copy_for_read(self, running: _Running) -> Path | Literal[False] | None:
+        """Return the copy of the table for a sorted read, if it can have it.
+
+        Parameters
+        ----------
+        running : _Running
+            The read, by which ``cancel`` stops the making of the copy.
+
+        Returns
+        -------
+        Path or False or None
+            The copy when it is made (made here first with
+            ``prebuild_copy=False``); ``None`` when the read uses the table
+            itself (the copy is being made in the background, or could not
+            be made); ``False`` when the read was cancelled while it made
+            the copy or waited for it.
+        """
+        try:
+            path = self.copy_path()
+        except OSError:
+            return None
+        if path.exists():
+            return path
+        if self._prebuild_copy:
+            # The files may have changed since the reader was made: make the
+            # copy of their new version.
+            self._start_copy()
+            return None
+        with self._lock:
+            if path.name in self._copies_tried and not path.exists():
+                failed = True
+            else:
+                failed = False
+        if failed:
+            return None
+        lock = self._cache_lock(path.name)
+        while not lock.acquire(timeout=POLL_INTERVAL):
+            if running.cancelled.is_set():
+                return False
+        try:
+            if path.exists():
+                return path
+            temporary = _temporary_of(path)
+            query = self._copy_query(temporary)
+            try:
+                done = self._wait(running, [query], leftover=temporary)
+                if done is None:
+                    return False
+                published = self._publish_copy(temporary, path)
+            except Exception:  # noqa: BLE001 - the read goes on with the table itself
+                # A copy that cannot be made leaves the read to the table
+                # itself, and is not made again by this reader.
+                with contextlib.suppress(OSError):
+                    temporary.unlink(missing_ok=True)
+                with self._lock:
+                    self._copies_tried.add(path.name)
+                return None
+            if not published:
+                # The files changed while it was made: this read uses the
+                # table, and the next one makes the copy of the new version.
+                with contextlib.suppress(OSError):
+                    temporary.unlink(missing_ok=True)
+                return None
+            return path
+        finally:
+            lock.release()
+
+    def _copy_query(self, temporary: Path) -> pl.LazyFrame:
+        """Return the query that writes the copy of the table.
+
+        Parameters
+        ----------
+        temporary : Path
+            The file to write.
+
+        Returns
+        -------
+        pl.LazyFrame
+            ``sink_parquet(..., row_group_size=COPY_ROW_GROUP,
+            compression="zstd", lazy=True)`` of the table.
+        """
+        return self._lazy.sink_parquet(
+            temporary, compression="zstd", row_group_size=COPY_ROW_GROUP, lazy=True
+        )
+
+    def _start_copy(self) -> None:
+        """Start making the copy of the table in a background thread.
+
+        Nothing starts when the copy exists, was tried here already (being
+        made, made, or failed), the files cannot be read, or ``close`` was
+        called.
+        """
+        try:
+            path = self.copy_path()
+        except OSError:
+            return
+        with self._lock:
+            if (
+                self._background.cancelled.is_set()
+                or path.name in self._copies_tried
+                or path.exists()
+            ):
+                return
+            self._copies_tried.add(path.name)
+            thread = threading.Thread(
+                target=self._make_copy_in_background,
+                args=(path,),
+                name="large-table-copy",
+                daemon=True,
+            )
+            # Started under the lock, so that ``close`` only joins started
+            # threads.
+            self._background_threads.append(thread)
+            thread.start()
+
+    def _make_copy_in_background(self, path: Path) -> None:
+        """Make the copy of the table, unless ``close`` stops it first.
+
+        Parameters
+        ----------
+        path : Path
+            The copy to make (``copy_path``).
+
+        Notes
+        -----
+        The copy is written to a temporary file and renamed when it is
+        whole, under the lock of its name, as a cache. ``cancel`` of a read
+        does not stop it; ``close`` does, and the temporary file is removed
+        once polars has stopped. A copy that fails is not tried again, and
+        sorted reads go on reading the table itself.
+        """
+        lock = self._cache_lock(path.name)
+        while not lock.acquire(timeout=POLL_INTERVAL):
+            if self._background.cancelled.is_set():
+                return
+        try:
+            if path.exists() or self._background.cancelled.is_set():
+                return
+            temporary = _temporary_of(path)
+            try:
+                query = self._copy_query(temporary).collect(background=True)
+                with self._lock:
+                    self._background.queries.append(query)
+                    stopped = self._background.cancelled.is_set()
+                if stopped:
+                    query.cancel()
+                # A cancelled query still returns; whether it was stopped is
+                # told by ``close``'s mark.
+                query.fetch_blocking()
+                if self._background.cancelled.is_set():
+                    return
+                if self._publish_copy(temporary, path):
+                    # Made: should it ever be removed (by another process),
+                    # the next sorted read makes it again.
+                    with self._lock:
+                        self._copies_tried.discard(path.name)
+            except Exception:  # noqa: BLE001 - nobody waits for it; reads use the table
+                return
+            finally:
+                with contextlib.suppress(OSError):
+                    temporary.unlink(missing_ok=True)
+        finally:
+            lock.release()
+
+    def _publish_copy(self, temporary: Path, path: Path) -> bool:
+        """Rename a written copy to its name and remove the older versions.
+
+        Parameters
+        ----------
+        temporary : Path
+            The copy, written whole.
+        path : Path
+            Its name (``copy_path`` when it was started).
+
+        Returns
+        -------
+        bool
+            ``True`` when it was renamed; ``False`` (leaving ``temporary``)
+            when ``path`` is no longer the copy of the files, which changed
+            while it was made (or cannot be read).
+
+        Raises
+        ------
+        OSError
+            If the rename fails.
+
+        Notes
+        -----
+        The check, the rename, and the removal of the older copies are done
+        under one lock per table and cache directory, shared by every reader
+        of the process (``_publish_lock``), so a copy of an older version
+        that ends after a newer one never replaces nor removes it. The check
+        is made again after the rename: a copy whose files changed in the
+        meantime (another process may have made the newer copy) removes
+        itself instead of the others.
+        """
+        with _publish_lock(path):
+            if not _is_current(self, path):
+                return False
+            os.replace(temporary, path)
+            if not _is_current(self, path):
+                with contextlib.suppress(OSError):
+                    path.unlink()
+                return False
+            _remove_older_copies(path)
+            return True
 
     def _cache_lock(self, name: str) -> threading.Lock:
         """Return the lock of a cache file, made the first time it is asked for.

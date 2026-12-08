@@ -33,6 +33,7 @@ from awesome_datatable_large import (
     StatsValue,
     View,
     ViewFilters,
+    ViewSort,
 )
 from awesome_datatable_large import reader as reader_module
 from awesome_datatable_large.reader import MAX_VALUES, LargeTableReader, filter_kind
@@ -266,7 +267,9 @@ def _start_read(
 
 def test_cancel_stops_a_running_read_at_once(cache_dir: Path) -> None:
     """A read of 2 seconds cancelled after 0.2 seconds returns within 1 second."""
-    reader = LargeTableReader(_slow_frame(2.0), cache_dir=cache_dir, cache_key="slow")
+    reader = LargeTableReader(
+        _slow_frame(2.0), cache_dir=cache_dir, cache_key="slow", prebuild_copy=False
+    )
     thread, result = _start_read(reader, seq=7)
     time.sleep(0.2)
 
@@ -323,7 +326,9 @@ def test_a_cancel_that_meets_the_result_wins(
 
 def test_a_later_read_of_the_same_seq_replaces_the_earlier(cache_dir: Path) -> None:
     """Cancel stops the later of two reads of one seq; the earlier one ends."""
-    reader = LargeTableReader(_slow_frame(1.0), cache_dir=cache_dir, cache_key="slow")
+    reader = LargeTableReader(
+        _slow_frame(1.0), cache_dir=cache_dir, cache_key="slow", prebuild_copy=False
+    )
     earlier, earlier_result = _start_read(reader, seq=5)
     time.sleep(0.1)
     later, later_result = _start_read(reader, seq=5)
@@ -359,7 +364,9 @@ def test_a_cancelled_read_survives_dropping_the_reader(cache_dir: Path) -> None:
         lazy = pl.LazyFrame({{"a": list(range(10))}}).select(
             pl.col("a").map_batches(sleep, return_dtype=pl.Int64)
         )
-        reader = LargeTableReader(lazy, cache_dir={str(cache_dir)!r}, cache_key="slow")
+        reader = LargeTableReader(
+            lazy, cache_dir={str(cache_dir)!r}, cache_key="slow", prebuild_copy=False
+        )
         threading.Timer(0.1, reader.cancel, args=(1,)).start()
         print(reader.read(ReadRequest(seq=1, rows=(0, 10), columns=(0, 1))).to_json())
         del reader, lazy
@@ -381,6 +388,53 @@ def test_a_cancelled_read_survives_dropping_the_reader(cache_dir: Path) -> None:
     assert result.stdout.split("\n")[:2] == ["{'seq': 1, 'cancelled': True}", "alive"]
 
 
+@pytest.mark.parametrize("descending", [False, True])
+@pytest.mark.parametrize(
+    "filters",
+    [
+        ViewFilters(),
+        ViewFilters(ranges={"c01": ("0.05", None)}, nulls={"c03": "is_not_null"}),
+    ],
+    ids=["no-filter", "filters"],
+)
+def test_a_sorted_read_from_the_copy_is_that_of_the_table(
+    files: list[Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    descending: bool,
+    filters: ViewFilters,
+) -> None:
+    """Rows, row numbers, and cells read from the copy are those read from the table.
+
+    The sort columns hold equal values and missing values; the copy has row
+    groups of 64 rows, so the rows of a range come from many of them.
+    """
+    monkeypatch.setattr(reader_module, "COPY_ROW_GROUP", 64)
+    monkeypatch.setattr(LargeTableReader, "_start_copy", lambda _self: None)
+    directories = [tmp_path / "without", tmp_path / "with"]
+    for directory in directories:
+        directory.mkdir()
+    without = LargeTableReader(files, cache_dir=directories[0])
+    with_copy = LargeTableReader(files, cache_dir=directories[1], prebuild_copy=False)
+
+    for column in ("c02", "c04", "c01"):
+        view = View(sort=ViewSort(column, descending=descending), filters=filters)
+        for seq, rows in enumerate([(0, 100), (450, 600), (650, 1000)], 1):
+            request = ReadRequest(seq=seq, rows=rows, columns=(0, COLUMNS), view=view)
+            expected = without.read(request)
+            response = with_copy.read(request)
+            assert isinstance(expected, ReadResponse)
+            assert isinstance(response, ReadResponse)
+            assert expected.row_numbers
+            assert (response.rows, response.total_rows) == (expected.rows, expected.total_rows)
+            assert response.row_numbers == expected.row_numbers
+            assert response.cells == expected.cells
+
+    assert with_copy.copy_path().exists()
+    assert not without.copy_path().exists()
+    assert pl.scan_parquet(with_copy.copy_path()).collect().equals(pl.read_parquet(files))
+
+
 def test_read_raises_what_polars_raises(files: list[Path], cache_dir: Path) -> None:
     """A file that can no longer be read makes the read raise."""
     reader = LargeTableReader(files, cache_dir=cache_dir)
@@ -393,9 +447,13 @@ def test_read_raises_what_polars_raises(files: list[Path], cache_dir: Path) -> N
 def test_reader_keeps_the_cache_directory_and_key(
     table: pl.DataFrame, files: list[Path], cache_dir: Path
 ) -> None:
-    """The reader holds cache_dir and cache_key and writes nothing there yet."""
-    lazy = LargeTableReader(table.lazy(), cache_dir=str(cache_dir), cache_key="key")
-    listed = LargeTableReader([str(path) for path in files], cache_dir=cache_dir)
+    """The reader holds cache_dir and cache_key and, without the copy, writes nothing there."""
+    lazy = LargeTableReader(
+        table.lazy(), cache_dir=str(cache_dir), cache_key="key", prebuild_copy=False
+    )
+    listed = LargeTableReader(
+        [str(path) for path in files], cache_dir=cache_dir, prebuild_copy=False
+    )
 
     assert (lazy.cache_dir, lazy.cache_key) == (cache_dir, "key")
     assert (listed.cache_dir, listed.cache_key) == (cache_dir, None)

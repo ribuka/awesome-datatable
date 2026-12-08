@@ -93,7 +93,9 @@ def cache_dir(tmp_path: Path) -> Path:
 @pytest.fixture
 def reader(paths: list[Path], cache_dir: Path) -> LargeTableReader:
     """Return a reader of the files with the test's compile_expression."""
-    return LargeTableReader(paths, cache_dir=cache_dir, compile_expression=compile_expression)
+    return LargeTableReader(
+        paths, cache_dir=cache_dir, compile_expression=compile_expression, prebuild_copy=False
+    )
 
 
 def _read(reader: LargeTableReader, view: View) -> ReadResponse:
@@ -251,7 +253,7 @@ def test_without_compile_expression_an_expression_is_rejected(
     paths: list[Path], cache_dir: Path
 ) -> None:
     """A reader made without the function rejects every expression filter."""
-    reader = LargeTableReader(paths, cache_dir=cache_dir)
+    reader = LargeTableReader(paths, cache_dir=cache_dir, prebuild_copy=False)
 
     error = _rejected(reader, "a > 1", "Expression filters are not available")
 
@@ -339,7 +341,9 @@ def test_compile_expression_is_given_the_stripped_text(paths: list[Path], cache_
         return pl.col("a") > 1
 
     compile_: Callable[[str], pl.Expr] = remember
-    reader = LargeTableReader(paths, cache_dir=cache_dir, compile_expression=compile_)
+    reader = LargeTableReader(
+        paths, cache_dir=cache_dir, compile_expression=compile_, prebuild_copy=False
+    )
 
     _read(reader, View(filters=ViewFilters(expression="  a > 1\n")))
 

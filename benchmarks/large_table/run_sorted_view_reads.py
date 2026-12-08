@@ -2,8 +2,10 @@
 
 Run ``uv run -m benchmarks.large_table.run_sorted_view_reads`` after
 ``uv run -m benchmarks.large_table.generate --data tall``. For each plan (A,
-D, E, F) it runs ``build`` 3 times (runs 1, 2, 3), ``read`` with the seeds 1,
-2, 3, and for plan E ``building`` with the seeds 1, 2, 3, each as ``uv run
+D, E, F by default; ``--plans reader`` for ``LargeTableReader`` itself) it
+runs ``build`` 3 times (runs 1, 2, 3), ``read`` with the seeds 1, 2, 3, for
+plan E ``building``, and for the reader ``building``, ``unsorted``, and
+``unsorted-building``, with the seeds 1, 2, 3, each as ``uv run
 --with psutil -m benchmarks.large_table.process_tree --out
 sorted_view_<plan>_<mode>_seed<n>_memory.json -- uv run -m
 benchmarks.large_table.read_sorted_view ...``, so ``tmp/large_table/results/``
@@ -20,7 +22,11 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from benchmarks.large_table.read_sorted_view import MODES
+from benchmarks.large_table.read_sorted_view import (
+    ALL_PLANS,
+    MODES,
+    READER,
+)
 from benchmarks.large_table.run_reads import RESULTS_DIR, SEEDS
 from benchmarks.large_table.sorted_copy import PLANS
 
@@ -59,9 +65,12 @@ def modes_of(plan: str) -> tuple[str, ...]:
     Returns
     -------
     tuple[str, ...]
-        ``build`` and ``read``, and ``building`` for plan E.
+        ``build`` and ``read``; ``building`` for plan E; every mode for the
+        reader.
     """
-    return MODES if plan == "E" else tuple(mode for mode in MODES if mode != "building")
+    if plan == READER:
+        return MODES
+    return ("build", "read", "building") if plan == "E" else ("build", "read")
 
 
 def command(results: Path, plan: str, mode: str, seed: int) -> list[str]:
@@ -107,7 +116,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--results", type=Path, default=RESULTS_DIR)
-    parser.add_argument("--plans", nargs="+", choices=PLANS, default=list(PLANS))
+    parser.add_argument("--plans", nargs="+", choices=ALL_PLANS, default=list(PLANS))
     parser.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
     parser.add_argument("--seeds", type=int, nargs="+", default=list(SEEDS))
     args = parser.parse_args(argv)
