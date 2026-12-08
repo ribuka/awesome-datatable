@@ -216,6 +216,53 @@ def _cut(span: tuple[int, int], total: int) -> tuple[int, int]:
     return min(span[0], total), min(span[1], total)
 
 
+# Locks of the renaming of the copies, one per table and cache directory,
+# shared by every reader of the process (``_publish_lock``).
+_PUBLISH_LOCKS: dict[str, threading.Lock] = {}
+_PUBLISH_LOCKS_LOCK = threading.Lock()
+
+
+def _publish_lock(path: Path) -> threading.Lock:
+    """Return the lock of the renaming of the copies of a table.
+
+    Parameters
+    ----------
+    path : Path
+        A copy (``LargeTableReader.copy_path``).
+
+    Returns
+    -------
+    threading.Lock
+        The same lock for every copy of the same table (source hash) in the
+        same directory, in every reader of the process.
+    """
+    key = os.path.normcase(os.path.abspath(path.parent / path.name.split(".", 1)[0]))
+    with _PUBLISH_LOCKS_LOCK:
+        return _PUBLISH_LOCKS.setdefault(key, threading.Lock())
+
+
+def _is_current(reader: LargeTableReader, path: Path) -> bool:
+    """Return whether a copy is still the copy of the reader's files.
+
+    Parameters
+    ----------
+    reader : LargeTableReader
+        The reader that made it.
+    path : Path
+        The copy.
+
+    Returns
+    -------
+    bool
+        Whether ``copy_path`` is ``path`` now; ``False`` when the files
+        cannot be read.
+    """
+    try:
+        return reader.copy_path() == path
+    except OSError:
+        return False
+
+
 def _digest(value: object) -> str:
     """Return the SHA-256 of a JSON value, as the names of the caches use it.
 
@@ -1032,7 +1079,11 @@ class LargeTableReader:
                 query.fetch_blocking()
                 if self._background.cancelled.is_set():
                     return
-                self._publish_copy(temporary, path)
+                if self._publish_copy(temporary, path):
+                    # Made: should it ever be removed (by another process),
+                    # the next sorted read makes it again.
+                    with self._lock:
+                        self._copies_tried.discard(path.name)
             except Exception:  # noqa: BLE001 - nobody waits for it; reads use the table
                 return
             finally:
@@ -1066,17 +1117,21 @@ class LargeTableReader:
         Notes
         -----
         The check, the rename, and the removal of the older copies are done
-        under one lock per table (its source hash), so a copy of an older
-        version that ends after a newer one never replaces nor removes it.
+        under one lock per table and cache directory, shared by every reader
+        of the process (``_publish_lock``), so a copy of an older version
+        that ends after a newer one never replaces nor removes it. The check
+        is made again after the rename: a copy whose files changed in the
+        meantime (another process may have made the newer copy) removes
+        itself instead of the others.
         """
-        with self._cache_lock(path.name.split(".", 1)[0]):
-            try:
-                current = self.copy_path()
-            except OSError:
-                return False
-            if current != path:
+        with _publish_lock(path):
+            if not _is_current(self, path):
                 return False
             os.replace(temporary, path)
+            if not _is_current(self, path):
+                with contextlib.suppress(OSError):
+                    path.unlink()
+                return False
             _remove_older_copies(path)
             return True
 

@@ -572,3 +572,56 @@ def test_close_while_a_background_copy_is_starting_waits_for_it(
     assert not closer.is_alive()
     assert errors == []
     assert not list(cache_dir.glob("*.tmp"))
+
+
+def test_an_older_copy_of_another_reader_that_ends_last_leaves_the_newer_copy(
+    files: list[Path], cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two readers of the same files: the older copy, renamed last, never removes the newer."""
+    older_reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    older = older_reader.copy_path()
+    replace = os.replace
+    entered = threading.Event()
+    go = threading.Event()
+
+    def held(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+        if Path(target) == older:
+            entered.set()
+            assert go.wait(10.0)
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", held)
+    first, first_result = _start(older_reader, seq=1, view=SORT)
+    _wait_for(entered.is_set)
+    _touch(files[1], [2, 6, 3, 0])
+    newer_reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    newer = newer_reader.copy_path()
+    second, second_result = _start(newer_reader, seq=1, view=SORT)
+    time.sleep(0.5)
+    go.set()
+    first.join(timeout=10.0)
+    second.join(timeout=10.0)
+
+    assert isinstance(first_result()[0], ReadResponse)
+    response = second_result()[0]
+    assert isinstance(response, ReadResponse)
+    assert response.row_numbers == [4, 0, 2, 5, 3, 1, 6]
+    assert newer != older
+    assert _copies(cache_dir) == [newer]
+    for reader in (older_reader, newer_reader):
+        assert _read(reader, SORT, seq=2).row_numbers == [4, 0, 2, 5, 3, 1, 6]
+    assert _copies(cache_dir) == [newer]
+
+
+def test_a_copy_made_in_the_background_is_made_again_when_it_is_removed(
+    files: list[Path], cache_dir: Path
+) -> None:
+    """A copy removed from outside (for example by another process) is made again."""
+    reader = LargeTableReader(files, cache_dir=cache_dir)
+    _wait_for(lambda: reader.copy_path().exists())
+
+    reader.copy_path().unlink()
+    assert _read(reader, SORT).row_numbers == [4, 0, 2, 5, 3, 1]
+
+    _wait_for(lambda: reader.copy_path().exists())
+    reader.close()
