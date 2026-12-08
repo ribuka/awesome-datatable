@@ -446,7 +446,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         cache_dir=arguments.cache_dir,
         compile_expression=demo_compile_expression,
     )
-    uvicorn.run(create_large_app(reader), host="127.0.0.1", port=arguments.port)
+    try:
+        uvicorn.run(create_large_app(reader), host="127.0.0.1", port=arguments.port)
+    finally:
+        reader.close()
 
 
 if __name__ == "__main__":

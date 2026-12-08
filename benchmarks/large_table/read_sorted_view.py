@@ -1,20 +1,24 @@
 """Time the reads of a sorted view through ``LargeTableReader.read`` (Issue #57).
 
-Run ``uv run -m benchmarks.large_table.read_sorted_view --plan A --mode read
---seed 1 --out tmp/large_table/results/sorted_view_A_read_seed1.json`` after
-``uv run -m benchmarks.large_table.generate --data tall``.
+Run ``uv run -m benchmarks.large_table.read_sorted_view --plan reader --mode
+read --seed 1 --out tmp/large_table/results/sorted_view_reader_read_seed1.json``
+after ``uv run -m benchmarks.large_table.generate --data tall``.
 
 The state is state (a) of ``docs/spec.md``: ``f00`` ascending
 (``View(sort=ViewSort("f00"))``), whose rows are scattered over the whole
-file. The reader is ``sorted_copy.SortedCopyReader`` with the plan given
-(``"A"`` is ``LargeTableReader`` as it is). Each mode is one run:
+file. The reader is ``LargeTableReader`` itself for the plan ``reader``
+(with ``prebuild_copy=False`` unless the mode says otherwise), and
+``sorted_copy.SortedCopyReader`` with the plan given for the prototypes
+(``A``, ``D``, ``E``, ``F``; since the reader reads sorted views from its
+copy, ``A`` is the reader too, and its results in ``docs/spec.md`` are
+those of the reader before #57). Each mode is one run:
 
 - ``build``: makes the reader with a new, empty cache directory and times
   how long it takes until a read can use the copies of the plan: the first
   read (rows 0 to 100, columns 0 to 50), which makes the cache of the row
-  numbers (and the copy of plans D and F), and for plan E the wait until the
-  copies of those 50 columns are made in the background. It records the
-  bytes of the files in the cache directory, then removes it.
+  numbers (and the copy of the reader and of plans D and F), and for plan E
+  the wait until the copies of those 50 columns are made in the background.
+  It records the bytes of the files in the cache directory, then removes it.
 - ``read``: makes the reader with the cache directory of the plan kept under
   ``--cache-parent`` (``<plan>``), makes what is missing there without
   timing it (for plan E, the copies of every column, so that every read
@@ -22,14 +26,22 @@ file. The reader is ``sorted_copy.SortedCopyReader`` with the plan given
   100 rows by 50 columns (R0) at ``read_ranges.positions(seed, <rows of the
   state>, 60)`` and times each read (around the call of ``read``). It reads
   all 200 (no stopping).
-- ``building`` (plan E): as ``read``, but with a new, empty cache directory:
-  after the first read (not timed), which starts the copies of its 50
-  columns, it reads the 200 ranges at once, while the copies are made. Each
-  read of plan E records the copies asked for and not made yet when it
-  starts (``pending_before``) and when it ends (``pending``), and how many of
-  its columns it took from copies (``copied``);
-  ``summarize_sorted_view_reads`` takes the p95 of the reads that started
-  while copies were being made.
+- ``building`` (plan E, and the reader with ``prebuild_copy=True``): as
+  ``read``, but with a new, empty cache directory: after the first read (not
+  timed), it reads the 200 ranges at once, while the copies are made (for
+  the reader, the copy it started making when it was made). Each read
+  records whether copies were still being made when it started
+  (``pending_before``, the copies of plan E not made yet, or 1 while the
+  reader's copy is missing) and when it ended (``pending``);
+  ``summarize_sorted_view_reads`` and ``summarize_sorted_reader_reads`` take
+  the p95 of the reads that started while copies were being made. Plan E
+  also records how many of its columns it took from copies (``copied``).
+- ``unsorted`` and ``unsorted-building`` (the reader): with a new, empty
+  cache directory, reads 200 ranges of R0 with no view at
+  ``read_ranges.positions(seed, <rows of the table>, 60)`` at once after the
+  reader is made, with ``prebuild_copy=False`` (nothing in the background)
+  or ``True`` (while the copy is made in the background), recording
+  ``pending_before`` and ``pending`` as ``building``.
 """
 
 import argparse
@@ -46,6 +58,7 @@ from pathlib import Path
 import polars as pl
 
 from awesome_datatable_large import ReadRequest, ReadResponse, View, ViewSort
+from awesome_datatable_large.reader import LargeTableReader
 from benchmarks.large_table.generate import DATA_DIR, data_path
 from benchmarks.large_table.read_ranges import READ_COLUMNS, READ_ROWS, p95, positions
 from benchmarks.large_table.sorted_copy import PLANS, SortedCopyReader
@@ -56,8 +69,17 @@ CACHE_PARENT = DATA_DIR / "sorted_view_cache"
 SORT_COLUMN = "f00"
 """Column the state sorts by, ascending."""
 
-MODES = ("build", "read", "building")
+READER = "reader"
+"""The plan that measures ``LargeTableReader`` itself."""
+
+ALL_PLANS = (*PLANS, READER)
+"""Plans a run can measure."""
+
+MODES = ("build", "read", "building", "unsorted", "unsorted-building")
 """Modes of a run."""
+
+UNSORTED_MODES = ("unsorted", "unsorted-building")
+"""Modes that read with no view (the reader only)."""
 
 WAIT_INTERVAL = 0.05
 """Seconds between two looks at the copies of plan E being made."""
@@ -74,12 +96,38 @@ def sorted_view() -> View:
     return View(sort=ViewSort(SORT_COLUMN))
 
 
-def read_once(reader: SortedCopyReader, request: ReadRequest) -> ReadResponse:
+def make_reader(
+    plan: str, path: Path, directory: Path, *, prebuild: bool = False
+) -> LargeTableReader:
+    """Return the reader of a plan.
+
+    Parameters
+    ----------
+    plan : str
+        One of ``ALL_PLANS``.
+    path : Path
+        The Parquet file of the table.
+    directory : Path
+        Its cache directory.
+    prebuild : bool
+        ``prebuild_copy`` of ``LargeTableReader`` (the plan ``reader``).
+
+    Returns
+    -------
+    LargeTableReader
+        ``LargeTableReader`` for ``reader``, else ``SortedCopyReader``.
+    """
+    if plan == READER:
+        return LargeTableReader([path], cache_dir=directory, prebuild_copy=prebuild)
+    return SortedCopyReader([path], cache_dir=directory, plan=plan)
+
+
+def read_once(reader: LargeTableReader, request: ReadRequest) -> ReadResponse:
     """Read a request and return its response.
 
     Parameters
     ----------
-    reader : SortedCopyReader
+    reader : LargeTableReader
         The reader of the table.
     request : ReadRequest
         The ranges and the state.
@@ -100,16 +148,36 @@ def read_once(reader: SortedCopyReader, request: ReadRequest) -> ReadResponse:
     return response
 
 
-def wait_for_copies(reader: SortedCopyReader) -> None:
+def pending(reader: LargeTableReader) -> int:
+    """Return the copies being made in the background.
+
+    Parameters
+    ----------
+    reader : LargeTableReader
+        The reader of the table.
+
+    Returns
+    -------
+    int
+        The copies of plan E asked for and not made yet; for another
+        reader, 1 while its copy (``copy_path``) is missing, else 0.
+    """
+    if isinstance(reader, SortedCopyReader):
+        return reader.copies_pending()
+    return 0 if reader.copy_path().exists() else 1
+
+
+def wait_for_copies(reader: LargeTableReader) -> None:
     """Wait until the copies of plan E asked for are made.
 
     Parameters
     ----------
-    reader : SortedCopyReader
-        The reader of the table.
+    reader : LargeTableReader
+        The reader of the table; nothing to wait for unless it is plan E.
     """
-    while reader.copies_pending():
-        time.sleep(WAIT_INTERVAL)
+    if isinstance(reader, SortedCopyReader):
+        while reader.copies_pending():
+            time.sleep(WAIT_INTERVAL)
 
 
 def cache_bytes(directory: Path) -> dict[str, int]:
@@ -154,7 +222,7 @@ def build(plan: str, path: Path, cache_parent: Path) -> dict[str, object]:
     Parameters
     ----------
     plan : str
-        One of ``PLANS``.
+        One of ``ALL_PLANS``.
     path : Path
         The Parquet file of the table.
     cache_parent : Path
@@ -169,7 +237,7 @@ def build(plan: str, path: Path, cache_parent: Path) -> dict[str, object]:
     cache_parent.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(dir=cache_parent))
     try:
-        reader = SortedCopyReader([path], cache_dir=directory, plan=plan)
+        reader = make_reader(plan, path, directory)
         start = time.perf_counter()
         read_once(reader, first_request())
         first = time.perf_counter() - start
@@ -189,22 +257,21 @@ def build(plan: str, path: Path, cache_parent: Path) -> dict[str, object]:
 def read(
     plan: str, mode: str, seed: int, path: Path, cache_parent: Path
 ) -> dict[str, object]:
-    """Read the 200 ranges of state (a) and time each read.
+    """Read the 200 ranges and time each read.
 
     Parameters
     ----------
     plan : str
-        One of ``PLANS``.
+        One of ``ALL_PLANS``.
     mode : str
-        ``"read"`` (after every copy is made) or ``"building"`` (plan E,
-        while its copies are made).
+        One of ``MODES`` but ``build``.
     seed : int
         Seed of the positions.
     path : Path
         The Parquet file of the table.
     cache_parent : Path
         Directory of the kept cache directory of the plan (``read``) or of
-        the new one (``building``).
+        the new one (the other modes).
 
     Returns
     -------
@@ -218,26 +285,31 @@ def read(
         directory.mkdir(exist_ok=True)
     else:
         directory = Path(tempfile.mkdtemp(dir=cache_parent))
+    unsorted = mode in UNSORTED_MODES
     try:
-        reader = SortedCopyReader([path], cache_dir=directory, plan=plan)
+        reader = make_reader(
+            plan, path, directory, prebuild=mode in ("building", "unsorted-building")
+        )
         total_columns = reader.info().total_columns
         start = time.perf_counter()
-        first = read_once(reader, first_request())
-        if mode == "read" and plan == "E":
-            read_once(reader, first_request((total_columns - READ_COLUMNS, total_columns)))
-            wait_for_copies(reader)
+        if unsorted:
+            view_rows = reader.info().total_rows
+        else:
+            view_rows = read_once(reader, first_request()).total_rows
+            if mode == "read" and plan == "E":
+                read_once(reader, first_request((total_columns - READ_COLUMNS, total_columns)))
+                wait_for_copies(reader)
         prepare = time.perf_counter() - start
         files = cache_bytes(directory)
-        view_rows = first.total_rows
         reads = []
         for seq, (row, column) in enumerate(positions(seed, view_rows, total_columns), 1):
             request = ReadRequest(
                 seq=seq,
                 rows=(row, row + READ_ROWS),
                 columns=(column, column + READ_COLUMNS),
-                view=sorted_view(),
+                view=View() if unsorted else sorted_view(),
             )
-            pending = reader.copies_pending() if plan == "E" else 0
+            before = pending(reader)
             start = time.perf_counter()
             response = read_once(reader, request)
             seconds = time.perf_counter() - start
@@ -246,16 +318,17 @@ def read(
                 "column": column,
                 "seconds": seconds,
                 "shape": [response.rows[1] - response.rows[0], len(response.columns)],
+                "pending_before": before,
+                "pending": pending(reader),
             }
-            if plan == "E":
-                record["pending_before"] = pending
+            if isinstance(reader, SortedCopyReader) and plan == "E":
                 record["copied"] = reader.last_copied
-                record["pending"] = reader.copies_pending()
             reads.append(record)
         if mode == "building":
             wait_for_copies(reader)
     finally:
-        if mode == "building":
+        if mode != "read":
+            reader.close()
             shutil.rmtree(directory, ignore_errors=True)
     times = [float(record["seconds"]) for record in reads]
     return {
@@ -282,10 +355,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns
     -------
     int
-        Exit status 0, or 2 for ``building`` with a plan other than E.
+        Exit status 0 (2 from ``argparse`` for a mode the plan has not).
     """
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--plan", choices=PLANS, required=True)
+    parser.add_argument("--plan", choices=ALL_PLANS, required=True)
     parser.add_argument("--mode", choices=MODES, required=True)
     parser.add_argument(
         "--seed", type=int, choices=[1, 2, 3], default=1, help="seed of the positions, or run"
@@ -296,8 +369,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--file", type=Path, help="Parquet file to read instead of the generated one"
     )
     args = parser.parse_args(argv)
-    if args.mode == "building" and args.plan != "E":
-        parser.error("--mode building is for plan E")
+    if args.mode == "building" and args.plan not in ("E", READER):
+        parser.error("--mode building is for plan E and the reader")
+    if args.mode in UNSORTED_MODES and args.plan != READER:
+        parser.error(f"--mode {args.mode} is for the reader")
     path = args.file if args.file is not None else data_path("tall")
     if args.mode == "build":
         record = build(args.plan, path, args.cache_parent)

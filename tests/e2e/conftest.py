@@ -135,8 +135,8 @@ def large_parquet_files(tmp_path_factory: pytest.TempPathFactory) -> dict[str, P
 @pytest.fixture
 def large_reader(
     request: pytest.FixtureRequest, large_parquet_files: dict[str, Path], tmp_path: Path
-) -> LargeTableReader:
-    """Return the reader of the large demo table of a test.
+) -> Iterator[LargeTableReader]:
+    """Yield the reader of the large demo table of a test, and close it after.
 
     The closest ``large_table`` marker chooses the table, such as
     ``@pytest.mark.large_table("wide")``: ``"tall"`` (the default) and
@@ -154,34 +154,39 @@ def large_reader(
     tmp_path : Path
         Temporary directory of the test, under which the cache directory is.
 
-    Returns
-    -------
+    Yields
+    ------
     LargeTableReader
         The reader of the chosen table, whose expression filters are
-        compiled by ``demo_compile_expression``.
+        compiled by ``demo_compile_expression``; it makes the copy of its
+        table in the background (``prebuild_copy``), stopped by ``close``
+        after the test.
     """
     marker = request.node.get_closest_marker("large_table")
     kind = "tall" if marker is None else marker.args[0]
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
     if kind in large_parquet_files:
-        return LargeTableReader(
+        reader = LargeTableReader(
             [large_parquet_files[kind]],
             cache_dir=cache_dir,
             compile_expression=demo_compile_expression,
         )
-    frames = {
-        "no_rows": no_rows_frame,
-        "no_columns": no_columns_frame,
-        "very_wide": very_wide_frame,
-        "ten_columns": ten_columns_frame,
-    }
-    return LargeTableReader(
-        frames[kind](),
-        cache_dir=cache_dir,
-        cache_key=kind,
-        compile_expression=demo_compile_expression,
-    )
+    else:
+        frames = {
+            "no_rows": no_rows_frame,
+            "no_columns": no_columns_frame,
+            "very_wide": very_wide_frame,
+            "ten_columns": ten_columns_frame,
+        }
+        reader = LargeTableReader(
+            frames[kind](),
+            cache_dir=cache_dir,
+            cache_key=kind,
+            compile_expression=demo_compile_expression,
+        )
+    yield reader
+    reader.close()
 
 
 @pytest.fixture

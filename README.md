@@ -771,6 +771,17 @@ expression_reader = LargeTableReader(
 - `compile_expression` (optional) turns the text of a view's expression
   filter into a polars expression; without it, every expression filter is
   rejected. See [Expression filter](#expression-filter).
+- `prebuild_copy` (optional, `True` by default) says when the reader makes
+  the copy of the table that sorted reads read their rows from (see
+  [Sort and filter caches](#sort-and-filter-caches)): `True` starts it in a
+  background thread when the reader is made, and sorted reads read the
+  table itself until it is ready; `False` makes it in the first sorted
+  read (which then takes about 30 seconds on 100 million rows by 60
+  columns, and which `cancel` stops).
+- `reader.close()` stops the copy being made in the background and returns
+  once polars has stopped and its temporary file is removed. Call it when
+  the application ends (for example in its shutdown handler); reads still
+  work afterwards.
 - The schema and the number of rows are read once, when the reader is made.
 - `ValueError`: an empty list of files, a `cache_dir` that is not an
   existing directory, a `LazyFrame` without `cache_key` (or with an empty
@@ -1004,9 +1015,10 @@ table.setExpressionFilter(null);                     // remove it
 A read with a sort or filter takes the rows of the view from its cache:
 the row numbers of the view, in its order, written once under `cache_dir`
 as a Parquet file of one column (`UInt32`, or `UInt64` for a table of
-2**32 rows or more), and read by range. The rows are then read from the
-table by their numbers (rows less than 1,024 apart as one slice, every
-slice at the same time).
+2**32 rows or more), and read by range. The rows are then read by their
+numbers (rows less than 1,024 apart as one slice, every slice at the same
+time): from the table itself for a filter without a sort, and from the copy
+of the table for a sort.
 
 - The file is `<cache_dir>/<SHA-256 in hex>.parquet`, the hash of
   `{"format": 1, "source": ..., "sort": ..., "filters": ...}` as JSON with
@@ -1018,14 +1030,49 @@ slice at the same time).
   (`<hex>.<random>.tmp`) and renamed when they are all written, so a cache
   is always whole. Of two requests for the same view at the same time, one
   writes the file and the other waits for it.
-- The component never deletes a cache file: old ones are only no longer
-  used. Each view of a 100-million-row table takes about 300MB; delete
-  `cache_dir` when the application wants (for example when it ends).
+- The component never deletes a cache of row numbers: old ones are only no
+  longer used. Each view of a 100-million-row table takes about 300MB;
+  delete `cache_dir` when the application wants (for example when it ends).
 - `cancel(seq)` while a cache is written stops polars and returns
   `CancelledResponse(seq)` at once; the temporary file is removed when
   polars has stopped. A request waiting for another's cache stops waiting.
   A sort of 100 million rows takes seconds (see `docs/spec.md`); work that
   does not stop is the application's to kill, as for any read.
+
+The copy of the table, for sorted reads:
+
+- Rows of a sort are scattered over the table, and each one read from the
+  input's large row groups decodes a whole page of every column. The copy
+  holds every column of the table in the table's order, written again with
+  row groups of 16,384 rows (zstd), so a scattered row is cheap to read: on
+  100 million rows by 60 columns, a sorted read of 100 rows by 50 columns
+  takes about 0.25 seconds instead of about 1.3 (see `docs/spec.md`,
+  "並べ替えた順の写し（#57）").
+- There is one copy per table (every sort of the table uses it), at
+  `<cache_dir>/<source hash>.<version hash>.copy.parquet`: the source hash
+  is that of the absolute paths of the files (or the `cache_key` of a
+  `LazyFrame`), the version hash that of their sizes and modification
+  times. It is written to `<name>.<random>.tmp` beside it and renamed when
+  whole. Within a reader it is made once: a sorted read that needs it while
+  it is being made waits for it (`prebuild_copy=False`) or reads the table.
+- Size: about the size of the input (about 28GiB for 100 million rows by 60
+  columns), per table. Making it takes about 30 seconds and 3GiB of memory
+  on that table.
+- When a new copy is written, the component deletes the copies of older
+  versions of the same files (same paths, another size or modification
+  time) in `cache_dir`, and nothing else: no file outside `cache_dir`, no
+  copy of other files or of another `cache_key`, and no cache of row
+  numbers. A copy that cannot be deleted (for example one still open) is
+  left.
+- While the copy is being made in the background (about 30 seconds on 100
+  million rows by 60 columns), sorted reads read the table itself and
+  compete with it for the CPU: on that table nearly every one took over
+  1.2 seconds (up to about 6.5), and reads with no sort took about 0.8 to
+  1.1 seconds at the 95th percentile instead of about 0.06. Sorted reads switch to the copy
+  once it is ready. With `prebuild_copy=False` nothing runs in the
+  background, and the first sorted read takes about 30 seconds instead.
+- A copy that cannot be made (for example a type Parquet cannot hold)
+  leaves sorted reads on the table itself.
 
 ### Cancelling
 
