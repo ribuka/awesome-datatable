@@ -807,7 +807,14 @@ class LargeTableReader:
             if not row_numbers or not names:
                 cells = [[] for _ in names]
             else:
-                frame = self._read_rows(running, table, names, row_numbers)
+                try:
+                    frame = self._read_rows(running, table, names, row_numbers)
+                except FileNotFoundError:
+                    # The copy was removed by a copy of a newer version of
+                    # the files since this read found it: read the table.
+                    if table is self._lazy:
+                        raise
+                    frame = self._read_rows(running, self._lazy, names, row_numbers)
                 if frame is None:
                     return None
                 cells = [_cell_texts(frame.get_column(name)) for name in names]
@@ -922,7 +929,7 @@ class LargeTableReader:
                 done = self._wait(running, [query], leftover=temporary)
                 if done is None:
                     return False
-                os.replace(temporary, path)
+                published = self._publish_copy(temporary, path)
             except Exception:  # noqa: BLE001 - the read goes on with the table itself
                 # A copy that cannot be made leaves the read to the table
                 # itself, and is not made again by this reader.
@@ -931,7 +938,12 @@ class LargeTableReader:
                 with self._lock:
                     self._copies_tried.add(path.name)
                 return None
-            _remove_older_copies(path)
+            if not published:
+                # The files changed while it was made: this read uses the
+                # table, and the next one makes the copy of the new version.
+                with contextlib.suppress(OSError):
+                    temporary.unlink(missing_ok=True)
+                return None
             return path
         finally:
             lock.release()
@@ -979,8 +991,10 @@ class LargeTableReader:
                 name="large-table-copy",
                 daemon=True,
             )
+            # Started under the lock, so that ``close`` only joins started
+            # threads.
             self._background_threads.append(thread)
-        thread.start()
+            thread.start()
 
     def _make_copy_in_background(self, path: Path) -> None:
         """Make the copy of the table, unless ``close`` stops it first.
@@ -1018,15 +1032,53 @@ class LargeTableReader:
                 query.fetch_blocking()
                 if self._background.cancelled.is_set():
                     return
-                os.replace(temporary, path)
+                self._publish_copy(temporary, path)
             except Exception:  # noqa: BLE001 - nobody waits for it; reads use the table
                 return
             finally:
                 with contextlib.suppress(OSError):
                     temporary.unlink(missing_ok=True)
-            _remove_older_copies(path)
         finally:
             lock.release()
+
+    def _publish_copy(self, temporary: Path, path: Path) -> bool:
+        """Rename a written copy to its name and remove the older versions.
+
+        Parameters
+        ----------
+        temporary : Path
+            The copy, written whole.
+        path : Path
+            Its name (``copy_path`` when it was started).
+
+        Returns
+        -------
+        bool
+            ``True`` when it was renamed; ``False`` (leaving ``temporary``)
+            when ``path`` is no longer the copy of the files, which changed
+            while it was made (or cannot be read).
+
+        Raises
+        ------
+        OSError
+            If the rename fails.
+
+        Notes
+        -----
+        The check, the rename, and the removal of the older copies are done
+        under one lock per table (its source hash), so a copy of an older
+        version that ends after a newer one never replaces nor removes it.
+        """
+        with self._cache_lock(path.name.split(".", 1)[0]):
+            try:
+                current = self.copy_path()
+            except OSError:
+                return False
+            if current != path:
+                return False
+            os.replace(temporary, path)
+            _remove_older_copies(path)
+            return True
 
     def _cache_lock(self, name: str) -> threading.Lock:
         """Return the lock of a cache file, made the first time it is asked for.

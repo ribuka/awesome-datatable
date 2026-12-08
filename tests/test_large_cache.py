@@ -492,3 +492,83 @@ def test_cancel_while_a_sorted_read_makes_the_copy_leaves_no_temporary_file(
     assert ended_at - cancelled_at < 1.0
     _wait_for(lambda: not list(cache_dir.glob("*.tmp")))
     assert _copies(cache_dir) == []
+
+
+def _touch(path: Path, rows: list[int]) -> None:
+    """Rewrite a file of column ``a`` with a later modification time."""
+    stat = path.stat()
+    pl.DataFrame({"a": rows}).write_parquet(path)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+
+def test_a_copy_of_an_older_version_that_ends_last_leaves_the_newer_copy(
+    files: list[Path], cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The older copy renamed while the newer one is made never removes the newer one."""
+    reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    older = reader.copy_path()
+    replace = os.replace
+    entered = threading.Event()
+    go = threading.Event()
+
+    def held(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+        if Path(target) == older:
+            entered.set()
+            assert go.wait(10.0)
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", held)
+    first, first_result = _start(reader, seq=1, view=SORT)
+    _wait_for(entered.is_set)
+    _touch(files[1], [2, 6, 3, 0])
+    newer = reader.copy_path()
+    second, second_result = _start(reader, seq=2, view=SORT)
+    time.sleep(0.5)
+    go.set()
+    first.join(timeout=10.0)
+    second.join(timeout=10.0)
+
+    assert isinstance(first_result()[0], ReadResponse)
+    response = second_result()[0]
+    assert isinstance(response, ReadResponse)
+    assert response.row_numbers == [4, 0, 2, 5, 3, 1, 6]
+    assert newer != older
+    assert _copies(cache_dir) == [newer]
+    assert _read(reader, SORT, seq=3).row_numbers == [4, 0, 2, 5, 3, 1, 6]
+    assert _copies(cache_dir) == [newer]
+
+
+def test_close_while_a_background_copy_is_starting_waits_for_it(
+    files: list[Path], cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``close`` called while the thread of a new copy starts joins it without an error."""
+    reader = LargeTableReader(files, cache_dir=cache_dir)
+    _wait_for(lambda: reader.copy_path().exists())
+    start = threading.Thread.start
+    starting = threading.Event()
+
+    def slow_start(thread: threading.Thread) -> None:
+        if thread.name == "large-table-copy":
+            starting.set()
+            time.sleep(0.3)
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", slow_start)
+    _touch(files[1], [2, 6, 3, 0])
+    errors: list[BaseException] = []
+
+    def close_when_starting() -> None:
+        assert starting.wait(10.0)
+        try:
+            reader.close()
+        except BaseException as error:  # noqa: BLE001 - the test reports it
+            errors.append(error)
+
+    closer = threading.Thread(target=close_when_starting)
+    closer.start()
+    assert _read(reader, SORT).row_numbers == [4, 0, 2, 5, 3, 1, 6]
+    closer.join(timeout=10.0)
+
+    assert not closer.is_alive()
+    assert errors == []
+    assert not list(cache_dir.glob("*.tmp"))
