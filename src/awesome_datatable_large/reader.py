@@ -395,6 +395,43 @@ def _keep_until_ended(query: InProcessQuery) -> None:
     ).start()
 
 
+def _stop_unended(
+    started: Sequence[InProcessQuery],
+    results: Sequence[pl.DataFrame | None],
+    failed: set[int],
+    leftover: Path | None,
+) -> None:
+    """Cancel the queries of a wait that did not end, and leave them to threads.
+
+    Parameters
+    ----------
+    started : Sequence[InProcessQuery]
+        The queries of the wait.
+    results : Sequence[pl.DataFrame or None]
+        The result of each query, ``None`` for one not fetched.
+    failed : set[int]
+        The queries that raised: polars panics when they are fetched again,
+        so they are not handed to a thread that waits for them.
+    leftover : Path or None
+        A file the queries write, removed once polars has stopped them
+        (``_remove_when_ended``); without one, the queries are held until
+        they end (``_keep_until_ended``).
+    """
+    for index, query in enumerate(started):
+        if results[index] is not None or index in failed:
+            continue
+        query.cancel()
+        if leftover is None:
+            _keep_until_ended(query)
+        else:
+            threading.Thread(
+                target=_remove_when_ended,
+                args=(query, leftover),
+                name="large-table-cancelled-cache",
+                daemon=True,
+            ).start()
+
+
 def _cell_texts(column: pl.Series) -> list[str | None]:
     """Return the cells of a column as the data table shows them.
 
@@ -1520,7 +1557,7 @@ class LargeTableReader:
         dtype = pl.UInt32 if self._info.total_rows < 2**32 else pl.UInt64
         return lazy.select(pl.col(row).cast(dtype))
 
-    def _wait(  # noqa: C901
+    def _wait(
         self,
         running: _Running,
         queries: Sequence[pl.LazyFrame],
@@ -1576,18 +1613,7 @@ class LargeTableReader:
             return None
         finally:
             if not ended:
-                for index, query in enumerate(started):
-                    if results[index] is None and index not in failed:
-                        query.cancel()
-                        if leftover is None:
-                            _keep_until_ended(query)
-                        else:
-                            threading.Thread(
-                                target=_remove_when_ended,
-                                args=(query, leftover),
-                                name="large-table-cancelled-cache",
-                                daemon=True,
-                            ).start()
+                _stop_unended(started, results, failed, leftover)
 
     def column_stats(
         self, request: ColumnStatsRequest
