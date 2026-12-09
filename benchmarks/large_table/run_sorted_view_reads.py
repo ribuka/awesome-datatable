@@ -5,11 +5,13 @@ Run ``uv run -m benchmarks.large_table.run_sorted_view_reads`` after
 D, E, F by default; ``--plans reader`` for ``LargeTableReader`` itself) it
 runs ``build`` 3 times (runs 1, 2, 3), ``read`` with the seeds 1, 2, 3, for
 plan E ``building``, and for the reader ``building``, ``unsorted``, and
-``unsorted-building``, with the seeds 1, 2, 3, each as ``uv run
---with psutil -m benchmarks.large_table.process_tree --out
-sorted_view_<plan>_<mode>_seed<n>_memory.json -- uv run -m
+``unsorted-building``, and ``prebuild``, with the seeds 1, 2, 3, each as
+``uv run --with psutil -m benchmarks.large_table.process_tree --wait-quiet
+--out sorted_view_<plan>_<mode>_seed<n>_memory.json -- uv run -m
 benchmarks.large_table.read_sorted_view ...``, so ``tmp/large_table/results/``
-gets one result file and one memory file per run.
+gets one result file and one memory file per run. Each run waits until the
+machine is quiet, and its memory file records the load of the machine
+before and during it (``machine_load``).
 
 The ``read`` runs of a plan share its cache directory
 (``tmp/large_table/sorted_view_cache/<plan>``): the first makes the cache and
@@ -95,7 +97,7 @@ def command(results: Path, plan: str, mode: str, seed: int) -> list[str]:
     reads, memory = result_paths(results, plan, mode, seed)
     return [
         *("uv", "run", "--with", "psutil", "-m", "benchmarks.large_table.process_tree"),
-        *("--out", str(memory), "--"),
+        *("--wait-quiet", "--out", str(memory), "--"),
         *("uv", "run", "-m", "benchmarks.large_table.read_sorted_view"),
         *("--plan", plan, "--mode", mode, "--seed", str(seed), "--out", str(reads)),
     ]

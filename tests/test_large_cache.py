@@ -20,6 +20,7 @@ from awesome_datatable_large import (
     ViewFilters,
     ViewSort,
 )
+from awesome_datatable_large import reader as reader_module
 from awesome_datatable_large.reader import COPY_SUFFIX, LargeTableReader
 
 SORT = View(sort=ViewSort("a", descending=True))
@@ -611,6 +612,72 @@ def test_an_older_copy_of_another_reader_that_ends_last_leaves_the_newer_copy(
     for reader in (older_reader, newer_reader):
         assert _read(reader, SORT, seq=2).row_numbers == [4, 0, 2, 5, 3, 1, 6]
     assert _copies(cache_dir) == [newer]
+
+
+class _HeldReader(LargeTableReader):
+    """A reader whose read of ``HELD_SEQ`` waits in ``_read`` until it is let go."""
+
+    HELD_SEQ = 99
+
+    def __init__(self, files: list[Path], *, cache_dir: Path) -> None:
+        super().__init__(files, cache_dir=cache_dir)
+        self.holding = threading.Event()
+        self.let_go = threading.Event()
+
+    def _read(self, request: ReadRequest, *rest: object) -> ReadResponse | None:
+        if request.seq == self.HELD_SEQ:
+            self.holding.set()
+            assert self.let_go.wait(10.0)
+        return super()._read(request, *rest)
+
+
+def _start_new_copy_while_a_read_runs(
+    files: list[Path], cache_dir: Path
+) -> tuple[_HeldReader, threading.Thread]:
+    """Make the copy, change the files, and hold a read; a sorted read starts the new copy."""
+    reader = _HeldReader(files, cache_dir=cache_dir)
+    _wait_for(lambda: reader.copy_path().exists())
+    _touch(files[1], [2, 6, 3, 0])
+    held, _ = _start(reader, seq=_HeldReader.HELD_SEQ, view=View())
+    assert reader.holding.wait(10.0)
+    assert _read(reader, SORT).row_numbers == [4, 0, 2, 5, 3, 1, 6]
+    return reader, held
+
+
+def test_the_background_copy_waits_while_reads_run(
+    files: list[Path], cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy goes on only once no read has run for ``COPY_RESUME_DELAY`` seconds."""
+    monkeypatch.setattr(reader_module, "COPY_RESUME_DELAY", 0.5)
+    reader, held = _start_new_copy_while_a_read_runs(files, cache_dir)
+
+    time.sleep(1.0)
+    assert not reader.copy_path().exists()
+    reader.let_go.set()
+    held.join(timeout=10.0)
+    ended = time.perf_counter()
+
+    _wait_for(lambda: reader.copy_path().exists())
+    assert time.perf_counter() - ended >= 0.5
+    assert _copies(cache_dir) == [reader.copy_path()]
+    assert _read(reader, SORT, seq=2).row_numbers == [4, 0, 2, 5, 3, 1, 6]
+    reader.close()
+
+
+def test_close_stops_a_background_copy_that_waits_for_reads(
+    files: list[Path], cache_dir: Path
+) -> None:
+    """``close`` returns at once while the copy waits for a read, leaving no file of it."""
+    reader, held = _start_new_copy_while_a_read_runs(files, cache_dir)
+
+    started = time.perf_counter()
+    reader.close()
+
+    assert time.perf_counter() - started < 5.0
+    assert not reader.copy_path().exists()
+    assert not list(cache_dir.glob("*.tmp"))
+    reader.let_go.set()
+    held.join(timeout=10.0)
 
 
 def test_a_copy_made_in_the_background_is_made_again_when_it_is_removed(
