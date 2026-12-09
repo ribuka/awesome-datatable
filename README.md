@@ -780,9 +780,10 @@ expression_reader = LargeTableReader(
   the copy of the table that sorted reads read their rows from (see
   [Sort and filter caches](#sort-and-filter-caches)): `True` starts it in a
   background thread when the reader is made, and sorted reads read the
-  table itself until it is ready; `False` makes it in the first sorted
-  read (which then takes about 30 seconds on 100 million rows by 60
-  columns, and which `cancel` stops).
+  table itself until it is ready; the background copy waits while reads
+  run, so it is ready about 26 seconds (on 100 million rows by 60 columns)
+  after reads stop. `False` makes it in the first sorted read (which then
+  takes about 30 seconds on that table, and which `cancel` stops).
 - `reader.close()` stops the copy being made in the background and returns
   once polars has stopped and its temporary file is removed. Call it when
   the application ends (for example in its shutdown handler); reads still
@@ -1051,8 +1052,9 @@ The copy of the table, for sorted reads:
   holds every column of the table in the table's order, written again with
   row groups of 16,384 rows (zstd), so a scattered row is cheap to read: on
   100 million rows by 60 columns, a sorted read of 100 rows by 50 columns
-  takes about 0.25 seconds instead of about 1.3 (see `docs/spec.md`,
-  "並べ替えた順の写し（#57）").
+  takes about 0.27 seconds instead of about 1.2 at the 95th percentile (see
+  `docs/spec.md`, "並べ替えた順の写し（#57）" and
+  "写しを作っている間の読み出し（#73）").
 - There is one copy per table (every sort of the table uses it), at
   `<cache_dir>/<source hash>.<version hash>.copy.parquet`: the source hash
   is that of the absolute paths of the files (or the `cache_key` of a
@@ -1069,13 +1071,19 @@ The copy of the table, for sorted reads:
   copy of other files or of another `cache_key`, and no cache of row
   numbers. A copy that cannot be deleted (for example one still open) is
   left.
-- While the copy is being made in the background (about 30 seconds on 100
-  million rows by 60 columns), sorted reads read the table itself and
-  compete with it for the CPU: on that table nearly every one took over
-  1.2 seconds (up to about 6.5), and reads with no sort took about 0.8 to
-  1.1 seconds at the 95th percentile instead of about 0.06. Sorted reads switch to the copy
-  once it is ready. With `prebuild_copy=False` nothing runs in the
-  background, and the first sorted read takes about 30 seconds instead.
+- The copy made in the background takes 262,144 rows of the table at a
+  time, and before each batch waits until no read is running and the last
+  one ended 0.5 seconds ago, so that reads do not compete with it for the
+  CPU and the disk. With no reads it takes about 26 seconds on 100 million
+  rows by 60 columns; while reads keep coming it does not move on, and is
+  ready about 26 to 33 seconds after they stop.
+- Until the copy is ready, sorted reads read the table itself: on that
+  table about 1.06 seconds at the median and 1.18 at the 95th percentile
+  (the limit is 1.2; the table is read from the disk where the operating
+  system's file cache does not hold it). Reads with no sort take about
+  0.08 seconds at the 95th percentile. Sorted reads switch to the copy once
+  it is ready. With `prebuild_copy=False` nothing runs in the background,
+  and the first sorted read takes about 30 seconds instead.
 - A copy that cannot be made (for example a type Parquet cannot hold)
   leaves sorted reads on the table itself.
 

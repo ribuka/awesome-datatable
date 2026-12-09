@@ -27,6 +27,10 @@ import psutil
 HEAVY_MARKS = ("pytest", "playwright", "chrome-headless", "headless_shell", "benchmarks.large_table")
 """Parts of a command line that make a process another heavy process."""
 
+LIGHT_NAMES = ("orca", "orca.exe")
+"""Names of processes never counted as heavy: the CLI of the agents' IDE,
+whose messages may quote such command lines."""
+
 QUIET_CPU_PERCENT = 25.0
 """CPU of the whole machine under which it counts as quiet."""
 
@@ -147,8 +151,8 @@ class LoadWatch:
             Command line by process ID.
         """
         found = {}
-        for process in psutil.process_iter(["cmdline"]):
-            if process.pid in self.own:
+        for process in psutil.process_iter(["cmdline", "name"]):
+            if process.pid in self.own or (process.info["name"] or "").lower() in LIGHT_NAMES:
                 continue
             command = " ".join(process.info["cmdline"] or [])
             if any(mark in command for mark in HEAVY_MARKS):

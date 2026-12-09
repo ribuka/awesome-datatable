@@ -495,8 +495,10 @@ class LargeTableReader:
         When to make the copy of the table that sorted views read their
         rows from (``copy_path``): ``True`` (the default) starts making it
         in a background thread here, and sorted reads read the table itself
-        until it is made; ``False`` makes it in the first sorted read, which
-        ``cancel`` stops as the making of a cache.
+        until it is made (the making waits while reads run, and goes on
+        ``COPY_RESUME_DELAY`` seconds after the last one ends); ``False``
+        makes it in the first sorted read, which ``cancel`` stops as the
+        making of a cache.
 
     Raises
     ------
@@ -1447,9 +1449,10 @@ class LargeTableReader:
         Notes
         -----
         The copy is written to a temporary file and renamed when it is
-        whole, under the lock of its name, as a cache. ``cancel`` of a read
-        does not stop it; ``close`` does, and the temporary file is removed
-        once polars has stopped. A copy that fails is not tried again, and
+        whole, under the lock of its name, as a cache. It waits while reads
+        run (``_background_copy_query``). ``cancel`` of a read does not
+        stop it; ``close`` does, and the temporary file is removed once
+        polars has stopped. A copy that fails is not tried again, and
         sorted reads go on reading the table itself.
         """
         lock = self._cache_lock(path.name)
