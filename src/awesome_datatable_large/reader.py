@@ -1135,7 +1135,7 @@ class LargeTableReader:
             .drop(row)
         )
 
-    def _copy_for_read(self, running: _Running) -> Path | Literal[False] | None:  # noqa: C901, PLR0912
+    def _copy_for_read(self, running: _Running) -> Path | Literal[False] | None:
         """Return the copy of the table for a sorted read, if it can have it.
 
         Parameters
@@ -1164,12 +1164,29 @@ class LargeTableReader:
             self._start_copy()
             return None
         with self._lock:
-            if path.name in self._copies_tried and not path.exists():
-                failed = True
-            else:
-                failed = False
+            failed = path.name in self._copies_tried and not path.exists()
         if failed:
             return None
+        return self._make_copy_for_read(path, running)
+
+    def _make_copy_for_read(self, path: Path, running: _Running) -> Path | Literal[False] | None:
+        """Make the copy of the table for a sorted read, under the lock of its name.
+
+        Parameters
+        ----------
+        path : Path
+            The copy to make (``copy_path``).
+        running : _Running
+            The read, by which ``cancel`` stops the making of the copy.
+
+        Returns
+        -------
+        Path or False or None
+            As ``_copy_for_read``: the copy, made here or by another read
+            that held the lock first; ``None`` when it could not be made or
+            the files changed while it was made; ``False`` when the read was
+            cancelled while it waited for the lock or made the copy.
+        """
         lock = self._cache_lock(path.name)
         while not lock.acquire(timeout=POLL_INTERVAL):
             if running.cancelled.is_set():
@@ -1177,30 +1194,49 @@ class LargeTableReader:
         try:
             if path.exists():
                 return path
-            temporary = _temporary_of(path)
-            query = self._copy_query(temporary)
-            try:
-                done = self._wait(running, [query], leftover=temporary)
-                if done is None:
-                    return False
-                published = self._publish_copy(temporary, path)
-            except Exception:  # noqa: BLE001 - the read goes on with the table itself
-                # A copy that cannot be made leaves the read to the table
-                # itself, and is not made again by this reader.
-                with contextlib.suppress(OSError):
-                    temporary.unlink(missing_ok=True)
-                with self._lock:
-                    self._copies_tried.add(path.name)
-                return None
-            if not published:
-                # The files changed while it was made: this read uses the
-                # table, and the next one makes the copy of the new version.
-                with contextlib.suppress(OSError):
-                    temporary.unlink(missing_ok=True)
-                return None
-            return path
+            return self._write_copy(path, running)
         finally:
             lock.release()
+
+    def _write_copy(self, path: Path, running: _Running) -> Path | Literal[False] | None:
+        """Write the copy of the table and publish it; the lock of its name is held.
+
+        Parameters
+        ----------
+        path : Path
+            The copy to make (``copy_path``), which does not exist.
+        running : _Running
+            The read, by which ``cancel`` stops the making of the copy.
+
+        Returns
+        -------
+        Path or False or None
+            As ``_make_copy_for_read``. The temporary file is removed when
+            the copy fails or is not published; when the read is cancelled,
+            ``_wait`` removes it once polars has stopped.
+        """
+        temporary = _temporary_of(path)
+        query = self._copy_query(temporary)
+        try:
+            done = self._wait(running, [query], leftover=temporary)
+            if done is None:
+                return False
+            published = self._publish_copy(temporary, path)
+        except Exception:  # noqa: BLE001 - the read goes on with the table itself
+            # A copy that cannot be made leaves the read to the table itself,
+            # and is not made again by this reader.
+            with contextlib.suppress(OSError):
+                temporary.unlink(missing_ok=True)
+            with self._lock:
+                self._copies_tried.add(path.name)
+            return None
+        if not published:
+            # The files changed while it was made: this read uses the table,
+            # and the next one makes the copy of the new version.
+            with contextlib.suppress(OSError):
+                temporary.unlink(missing_ok=True)
+            return None
+        return path
 
     def _copy_query(self, temporary: Path) -> pl.LazyFrame:
         """Return the query that writes the copy of the table.
