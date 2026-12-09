@@ -47,6 +47,7 @@ from .messages import (
     StatsValue,
     TableInfo,
     View,
+    ViewFilters,
 )
 
 # Seconds between two looks at a running read or summary and its cancel mark.
@@ -97,6 +98,28 @@ class _Running:
 
     queries: list[InProcessQuery] = field(default_factory=list)
     cancelled: threading.Event = field(default_factory=threading.Event)
+
+
+@dataclass(frozen=True)
+class _Page:
+    """The rows of a read, before they are put in its response.
+
+    Parameters
+    ----------
+    total : int
+        Rows of the view (of the table without a sort or filter).
+    rows : tuple[int, int]
+        The rows read, ``[start, end)``, cut to ``total``.
+    row_numbers : list[int]
+        Their position in the input, in the view's order.
+    cells : list[list[str or None]]
+        The cells of each column read, as text.
+    """
+
+    total: int
+    rows: tuple[int, int]
+    row_numbers: list[int]
+    cells: list[list[str | None]]
 
 
 @dataclass(eq=False)
@@ -372,6 +395,43 @@ def _keep_until_ended(query: InProcessQuery) -> None:
     ).start()
 
 
+def _stop_unended(
+    started: Sequence[InProcessQuery],
+    results: Sequence[pl.DataFrame | None],
+    failed: set[int],
+    leftover: Path | None,
+) -> None:
+    """Cancel the queries of a wait that did not end, and leave them to threads.
+
+    Parameters
+    ----------
+    started : Sequence[InProcessQuery]
+        The queries of the wait.
+    results : Sequence[pl.DataFrame or None]
+        The result of each query, ``None`` for one not fetched.
+    failed : set[int]
+        The queries that raised: polars panics when they are fetched again,
+        so they are not handed to a thread that waits for them.
+    leftover : Path or None
+        A file the queries write, removed once polars has stopped them
+        (``_remove_when_ended``); without one, the queries are held until
+        they end (``_keep_until_ended``).
+    """
+    for index, query in enumerate(started):
+        if results[index] is not None or index in failed:
+            continue
+        query.cancel()
+        if leftover is None:
+            _keep_until_ended(query)
+        else:
+            threading.Thread(
+                target=_remove_when_ended,
+                args=(query, leftover),
+                name="large-table-cancelled-cache",
+                daemon=True,
+            ).start()
+
+
 def _cell_texts(column: pl.Series) -> list[str | None]:
     """Return the cells of a column as the data table shows them.
 
@@ -540,7 +600,7 @@ class LargeTableReader:
         """
         return self._info
 
-    def table_state(self, view: View) -> TableState:  # noqa: C901
+    def table_state(self, view: View) -> TableState:
         """Check a view against the table and return its filters as the data table's.
 
         Parameters
@@ -564,12 +624,49 @@ class LargeTableReader:
             cannot be read.
         """
         if view.sort is not None:
-            name = view.sort.column
-            if name not in self._kinds:
-                raise ValueError(f"unknown sort column: {name!r}")
-            if self._kinds[name] is None:
-                raise ValueError(f"column {name!r} cannot be sorted")
+            self._check_sort_column(view.sort.column)
         filters = view.filters
+        self._check_filter_columns(filters)
+        return TableState(
+            text=dict(filters.text),
+            equals=dict(filters.equals),
+            ranges=self._parse_ranges(filters.ranges),
+            nulls=dict(filters.nulls),  # type: ignore[arg-type]
+        )
+
+    def _check_sort_column(self, name: str) -> None:
+        """Check that a view can be sorted by a column.
+
+        Parameters
+        ----------
+        name : str
+            The column of the view's sort.
+
+        Raises
+        ------
+        ValueError
+            If the column is unknown or cannot be sorted
+            (``ColumnInfo.filter`` is ``None``).
+        """
+        if name not in self._kinds:
+            raise ValueError(f"unknown sort column: {name!r}")
+        if self._kinds[name] is None:
+            raise ValueError(f"column {name!r} cannot be sorted")
+
+    def _check_filter_columns(self, filters: ViewFilters) -> None:
+        """Check that every filter of a view names a column of a kind it takes.
+
+        Parameters
+        ----------
+        filters : ViewFilters
+            The view's filters.
+
+        Raises
+        ------
+        ValueError
+            If a filter names an unknown column, or a column whose kind it
+            does not take (``_FILTER_USES``).
+        """
         for kind, entries in (
             ("text", filters.text),
             ("equals", filters.equals),
@@ -583,24 +680,42 @@ class LargeTableReader:
                     raise ValueError(
                         f"filter {kind} does not fit column {name!r} of kind {self._kinds[name]}"
                     )
-        ranges: dict[str, tuple[Bound, Bound]] = {}
-        for name, bounds in filters.ranges.items():
+
+    def _parse_ranges(
+        self, ranges: dict[str, tuple[str | None, str | None]]
+    ) -> dict[str, tuple[Bound, Bound]]:
+        """Read the bounds of a view's range filters by their column's kind.
+
+        Parameters
+        ----------
+        ranges : dict[str, tuple[str or None, str or None]]
+            The bounds of each column as text, checked by
+            ``_check_filter_columns``; ``None`` for an open bound.
+
+        Returns
+        -------
+        dict[str, tuple[Bound, Bound]]
+            The bounds read with ``parse_bound`` as a ``"datetime"`` for a
+            datetime column and as a ``"number"`` otherwise.
+
+        Raises
+        ------
+        ValueError
+            If a bound cannot be read.
+        """
+        parsed: dict[str, tuple[Bound, Bound]] = {}
+        for name, bounds in ranges.items():
             kind: Literal["number", "datetime"] = (
                 "datetime" if self._kinds[name] == "datetime" else "number"
             )
-            parsed = []
+            values = []
             for text in bounds:
                 try:
-                    parsed.append(None if text is None else parse_bound(text, kind))
+                    values.append(None if text is None else parse_bound(text, kind))
                 except ValueError as error:
                     raise ValueError(f"invalid bound for ranges.{name}: {text!r}") from error
-            ranges[name] = (parsed[0], parsed[1])
-        return TableState(
-            text=dict(filters.text),
-            equals=dict(filters.equals),
-            ranges=ranges,
-            nulls=dict(filters.nulls),  # type: ignore[arg-type]
-        )
+            parsed[name] = (values[0], values[1])
+        return parsed
 
     def expression_filter(self, view: View) -> pl.Expr | None:
         """Return the polars expression of a view's expression filter, checked.
@@ -788,7 +903,7 @@ class LargeTableReader:
             return CancelledResponse(seq=request.seq)
         return response
 
-    def _read(  # noqa: C901, PLR0912
+    def _read(
         self,
         request: ReadRequest,
         state: TableState | None,
@@ -817,63 +932,192 @@ class LargeTableReader:
         columns = info.columns[slice(*_cut(request.columns, info.total_columns))]
         names = [column.name for column in columns]
         if state is None:
-            total = info.total_rows
-            rows = _cut(request.rows, total)
-            row_numbers = list(range(*rows))
-            if rows[0] == rows[1] or not names:
-                cells: list[list[str | None]] = [[] for _ in names]
-            else:
-                query = self._lazy.select(names).slice(rows[0], rows[1] - rows[0])
-                frames = self._wait(running, [query])
-                if frames is None:
-                    return None
-                cells = [_cell_texts(frames[0].get_column(name)) for name in names]
+            page = self._read_in_order(request.rows, names, running)
         else:
-            path = self._cache(request.view, state, expression, running)
-            if path is None:
-                return None
-            table = self._lazy
-            if request.view.sort is not None:
-                copy = self._copy_for_read(running)
-                if copy is False:
-                    return None
-                if copy is not None:
-                    table = pl.scan_parquet(copy)
-            numbers = pl.scan_parquet(path)
-            counted = self._wait(running, [numbers.select(pl.len())])
-            if counted is None:
-                return None
-            total = counted[0].item()
-            rows = _cut(request.rows, total)
-            row_numbers = []
-            if rows[0] < rows[1]:
-                found = self._wait(running, [numbers.slice(rows[0], rows[1] - rows[0])])
-                if found is None:
-                    return None
-                row_numbers = found[0].to_series().to_list()
-            if not row_numbers or not names:
-                cells = [[] for _ in names]
-            else:
-                try:
-                    frame = self._read_rows(running, table, names, row_numbers)
-                except FileNotFoundError:
-                    # The copy was removed by a copy of a newer version of
-                    # the files since this read found it: read the table.
-                    if table is self._lazy:
-                        raise
-                    frame = self._read_rows(running, self._lazy, names, row_numbers)
-                if frame is None:
-                    return None
-                cells = [_cell_texts(frame.get_column(name)) for name in names]
+            page = self._read_in_view(request, state, expression, names, running)
+        if page is None:
+            return None
         return ReadResponse(
             seq=request.seq,
-            total_rows=total,
+            total_rows=page.total,
             total_columns=info.total_columns,
-            rows=rows,
+            rows=page.rows,
             columns=columns,
-            cells=cells,
-            row_numbers=row_numbers,
+            cells=page.cells,
+            row_numbers=page.row_numbers,
         )
+
+    def _read_in_order(
+        self, rows: tuple[int, int], names: list[str], running: _Running
+    ) -> _Page | None:
+        """Read rows of the table in its order, without a sort or filter.
+
+        Parameters
+        ----------
+        rows : tuple[int, int]
+            The rows asked for, ``[start, end)``.
+        names : list[str]
+            Columns to read.
+        running : _Running
+            The read, by which ``cancel`` stops its query.
+
+        Returns
+        -------
+        _Page or None
+            The rows, or ``None`` when the read was cancelled.
+        """
+        total = self._info.total_rows
+        cut = _cut(rows, total)
+        row_numbers = list(range(*cut))
+        if cut[0] == cut[1] or not names:
+            return _Page(total, cut, row_numbers, [[] for _ in names])
+        query = self._lazy.select(names).slice(cut[0], cut[1] - cut[0])
+        frames = self._wait(running, [query])
+        if frames is None:
+            return None
+        cells = [_cell_texts(frames[0].get_column(name)) for name in names]
+        return _Page(total, cut, row_numbers, cells)
+
+    def _read_in_view(
+        self,
+        request: ReadRequest,
+        state: TableState,
+        expression: pl.Expr | None,
+        names: list[str],
+        running: _Running,
+    ) -> _Page | None:
+        """Read rows of a view through the cache of its row numbers.
+
+        Parameters
+        ----------
+        request : ReadRequest
+            The ranges and the view.
+        state : TableState
+            The view's filters, checked.
+        expression : pl.Expr or None
+            The view's expression filter, checked; ``None`` without one.
+        names : list[str]
+            Columns to read.
+        running : _Running
+            The read, by which ``cancel`` stops its queries.
+
+        Returns
+        -------
+        _Page or None
+            The rows, or ``None`` when the read was cancelled.
+        """
+        path = self._cache(request.view, state, expression, running)
+        if path is None:
+            return None
+        table = self._table_for_read(request.view, running)
+        if table is None:
+            return None
+        numbers = pl.scan_parquet(path)
+        counted = self._wait(running, [numbers.select(pl.len())])
+        if counted is None:
+            return None
+        total = counted[0].item()
+        rows = _cut(request.rows, total)
+        row_numbers = self._view_row_numbers(numbers, rows, running)
+        if row_numbers is None:
+            return None
+        cells = self._cells_of_rows(running, table, names, row_numbers)
+        if cells is None:
+            return None
+        return _Page(total, rows, row_numbers, cells)
+
+    def _table_for_read(self, view: View, running: _Running) -> pl.LazyFrame | None:
+        """Return the table that a read of a view takes its cells from.
+
+        Parameters
+        ----------
+        view : View
+            The view read.
+        running : _Running
+            The read, by which ``cancel`` stops the making of the copy.
+
+        Returns
+        -------
+        pl.LazyFrame or None
+            The copy of the table (``_copy_for_read``) for a sorted view
+            when it has one, the table itself otherwise, or ``None`` when
+            the read was cancelled while it made the copy or waited for it.
+        """
+        if view.sort is None:
+            return self._lazy
+        copy = self._copy_for_read(running)
+        if copy is False:
+            return None
+        if copy is None:
+            return self._lazy
+        return pl.scan_parquet(copy)
+
+    def _view_row_numbers(
+        self, numbers: pl.LazyFrame, rows: tuple[int, int], running: _Running
+    ) -> list[int] | None:
+        """Read the row numbers of a span of a view from its cache.
+
+        Parameters
+        ----------
+        numbers : pl.LazyFrame
+            The cache of the view's row numbers.
+        rows : tuple[int, int]
+            The span, ``[start, end)``, cut to the view's rows.
+        running : _Running
+            The read, by which ``cancel`` stops its query.
+
+        Returns
+        -------
+        list[int] or None
+            The row numbers in the view's order (none for an empty span),
+            or ``None`` when the read was cancelled.
+        """
+        if rows[0] >= rows[1]:
+            return []
+        found = self._wait(running, [numbers.slice(rows[0], rows[1] - rows[0])])
+        if found is None:
+            return None
+        return found[0].to_series().to_list()
+
+    def _cells_of_rows(
+        self,
+        running: _Running,
+        table: pl.LazyFrame,
+        names: list[str],
+        row_numbers: list[int],
+    ) -> list[list[str | None]] | None:
+        """Read the cells of rows by their row numbers, as text.
+
+        Parameters
+        ----------
+        running : _Running
+            The read, by which ``cancel`` stops its queries.
+        table : pl.LazyFrame
+            The table, or its copy (``_table_for_read``).
+        names : list[str]
+            Columns to read.
+        row_numbers : list[int]
+            Rows to read, in the view's order.
+
+        Returns
+        -------
+        list[list[str or None]] or None
+            The cells of each column, or ``None`` when the read was
+            cancelled.
+        """
+        if not row_numbers or not names:
+            return [[] for _ in names]
+        try:
+            frame = self._read_rows(running, table, names, row_numbers)
+        except FileNotFoundError:
+            # The copy was removed by a copy of a newer version of the files
+            # since this read found it: read the table.
+            if table is self._lazy:
+                raise
+            frame = self._read_rows(running, self._lazy, names, row_numbers)
+        if frame is None:
+            return None
+        return [_cell_texts(frame.get_column(name)) for name in names]
 
     def _read_rows(
         self,
@@ -928,7 +1172,7 @@ class LargeTableReader:
             .drop(row)
         )
 
-    def _copy_for_read(self, running: _Running) -> Path | Literal[False] | None:  # noqa: C901, PLR0912
+    def _copy_for_read(self, running: _Running) -> Path | Literal[False] | None:
         """Return the copy of the table for a sorted read, if it can have it.
 
         Parameters
@@ -957,12 +1201,29 @@ class LargeTableReader:
             self._start_copy()
             return None
         with self._lock:
-            if path.name in self._copies_tried and not path.exists():
-                failed = True
-            else:
-                failed = False
+            failed = path.name in self._copies_tried and not path.exists()
         if failed:
             return None
+        return self._make_copy_for_read(path, running)
+
+    def _make_copy_for_read(self, path: Path, running: _Running) -> Path | Literal[False] | None:
+        """Make the copy of the table for a sorted read, under the lock of its name.
+
+        Parameters
+        ----------
+        path : Path
+            The copy to make (``copy_path``).
+        running : _Running
+            The read, by which ``cancel`` stops the making of the copy.
+
+        Returns
+        -------
+        Path or False or None
+            As ``_copy_for_read``: the copy, made here or by another read
+            that held the lock first; ``None`` when it could not be made or
+            the files changed while it was made; ``False`` when the read was
+            cancelled while it waited for the lock or made the copy.
+        """
         lock = self._cache_lock(path.name)
         while not lock.acquire(timeout=POLL_INTERVAL):
             if running.cancelled.is_set():
@@ -970,30 +1231,49 @@ class LargeTableReader:
         try:
             if path.exists():
                 return path
-            temporary = _temporary_of(path)
-            query = self._copy_query(temporary)
-            try:
-                done = self._wait(running, [query], leftover=temporary)
-                if done is None:
-                    return False
-                published = self._publish_copy(temporary, path)
-            except Exception:  # noqa: BLE001 - the read goes on with the table itself
-                # A copy that cannot be made leaves the read to the table
-                # itself, and is not made again by this reader.
-                with contextlib.suppress(OSError):
-                    temporary.unlink(missing_ok=True)
-                with self._lock:
-                    self._copies_tried.add(path.name)
-                return None
-            if not published:
-                # The files changed while it was made: this read uses the
-                # table, and the next one makes the copy of the new version.
-                with contextlib.suppress(OSError):
-                    temporary.unlink(missing_ok=True)
-                return None
-            return path
+            return self._write_copy(path, running)
         finally:
             lock.release()
+
+    def _write_copy(self, path: Path, running: _Running) -> Path | Literal[False] | None:
+        """Write the copy of the table and publish it; the lock of its name is held.
+
+        Parameters
+        ----------
+        path : Path
+            The copy to make (``copy_path``), which does not exist.
+        running : _Running
+            The read, by which ``cancel`` stops the making of the copy.
+
+        Returns
+        -------
+        Path or False or None
+            As ``_make_copy_for_read``. The temporary file is removed when
+            the copy fails or is not published; when the read is cancelled,
+            ``_wait`` removes it once polars has stopped.
+        """
+        temporary = _temporary_of(path)
+        query = self._copy_query(temporary)
+        try:
+            done = self._wait(running, [query], leftover=temporary)
+            if done is None:
+                return False
+            published = self._publish_copy(temporary, path)
+        except Exception:  # noqa: BLE001 - the read goes on with the table itself
+            # A copy that cannot be made leaves the read to the table itself,
+            # and is not made again by this reader.
+            with contextlib.suppress(OSError):
+                temporary.unlink(missing_ok=True)
+            with self._lock:
+                self._copies_tried.add(path.name)
+            return None
+        if not published:
+            # The files changed while it was made: this read uses the table,
+            # and the next one makes the copy of the new version.
+            with contextlib.suppress(OSError):
+                temporary.unlink(missing_ok=True)
+            return None
+        return path
 
     def _copy_query(self, temporary: Path) -> pl.LazyFrame:
         """Return the query that writes the copy of the table.
@@ -1277,7 +1557,7 @@ class LargeTableReader:
         dtype = pl.UInt32 if self._info.total_rows < 2**32 else pl.UInt64
         return lazy.select(pl.col(row).cast(dtype))
 
-    def _wait(  # noqa: C901
+    def _wait(
         self,
         running: _Running,
         queries: Sequence[pl.LazyFrame],
@@ -1333,18 +1613,7 @@ class LargeTableReader:
             return None
         finally:
             if not ended:
-                for index, query in enumerate(started):
-                    if results[index] is None and index not in failed:
-                        query.cancel()
-                        if leftover is None:
-                            _keep_until_ended(query)
-                        else:
-                            threading.Thread(
-                                target=_remove_when_ended,
-                                args=(query, leftover),
-                                name="large-table-cancelled-cache",
-                                daemon=True,
-                            ).start()
+                _stop_unended(started, results, failed, leftover)
 
     def column_stats(
         self, request: ColumnStatsRequest
