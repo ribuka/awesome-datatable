@@ -227,7 +227,126 @@ def _state_parameters(config: TableConfig) -> frozenset[str]:
     return frozenset(name for name in STATE_PARAMETERS if optional.get(name, True))
 
 
-def _parse_filters(  # noqa: C901
+def _filter_column(key: str, config: TableConfig) -> tuple[str, str, ColumnConfig]:
+    """Return the filter kind and the column of a column filter parameter.
+
+    Parameters
+    ----------
+    key : str
+        Parameter name without ``TableConfig.prefix``.
+    config : TableConfig
+        Table settings.
+
+    Returns
+    -------
+    tuple[str, str, ColumnConfig]
+        Prefix of the filter kind (one of ``FILTER_PREFIXES``), the column
+        name, and the column's settings.
+
+    Raises
+    ------
+    ValueError
+        If the parameter is not a column filter, or names a column without
+        that filter.
+    """
+    prefix = next((prefix for prefix in FILTER_PREFIXES if key.startswith(prefix)), None)
+    if prefix is None:
+        raise ValueError(f"unknown parameter: {config.parameter(key)!r}")
+    name = key.removeprefix(prefix)
+    column = config.filtered_columns.get(name)
+    if column is None:
+        raise ValueError(f"unknown filter column: {name!r}")
+    if column.filter not in FILTER_PREFIXES[prefix]:
+        raise ValueError(f"filter {config.parameter(key)!r} does not fit column type")
+    return prefix, name, column
+
+
+def _add_text(filters: _Filters, name: str, value: str) -> None:
+    """Add a column's text search unless it is blank.
+
+    Parameters
+    ----------
+    filters : _Filters
+        Filters to add to.
+    name : str
+        Column name.
+    value : str
+        Last value of the column's ``q__`` parameter.
+    """
+    if value.strip():
+        filters.text[name] = value.strip()
+
+
+def _add_equals(filters: _Filters, name: str, raw: Sequence[str]) -> None:
+    """Add a column's chosen values, without blanks and repeats, unless none is left.
+
+    Parameters
+    ----------
+    filters : _Filters
+        Filters to add to.
+    name : str
+        Column name.
+    raw : Sequence[str]
+        Every value of the column's ``eq__`` parameter.
+    """
+    chosen = tuple(dict.fromkeys(value.strip() for value in raw if value.strip()))
+    if chosen:
+        filters.equals[name] = chosen
+
+
+def _add_null(filters: _Filters, name: str, raw: Sequence[str], parameter: str) -> None:
+    """Add a column's null filter unless it is blank.
+
+    Parameters
+    ----------
+    filters : _Filters
+        Filters to add to.
+    name : str
+        Column name.
+    raw : Sequence[str]
+        Every value of the column's ``null__`` parameter.
+    parameter : str
+        Full parameter name used in errors.
+
+    Raises
+    ------
+    ValueError
+        If the last value is not one of ``NULL_CHOICES``.
+    """
+    null_filter = last_choice(raw, NULL_CHOICES, f"invalid null filter for {parameter!r}")
+    if null_filter:
+        filters.nulls[name] = null_filter
+
+
+def _add_bound(
+    filters: _Filters, prefix: str, column: ColumnConfig, value: str, parameter: str
+) -> None:
+    """Set one side of a column's range; a blank value leaves that side open.
+
+    Parameters
+    ----------
+    filters : _Filters
+        Filters to add to.
+    prefix : str
+        ``MIN_PREFIX`` for the lower bound, or ``MAX_PREFIX`` for the upper.
+    column : ColumnConfig
+        Column settings deciding the value type.
+    value : str
+        Last value of the parameter.
+    parameter : str
+        Full parameter name used in errors.
+
+    Raises
+    ------
+    ValueError
+        If the value cannot be parsed.
+    """
+    bound = _parse_bound(value, column, parameter)
+    lower, upper = filters.ranges.get(column.name, (None, None))
+    filters.ranges[column.name] = (bound, upper) if prefix == MIN_PREFIX else (lower, bound)
+
+
+def _parse_filters(
     every: Mapping[str, Sequence[str]], values: Mapping[str, str], config: TableConfig
 ) -> _Filters:
     """Parse the column filters among the query parameters of a table.
@@ -255,44 +374,23 @@ def _parse_filters(  # noqa: C901
         without the search box too), names a column without that filter, or
         has an unparsable bound or null filter.
     """
-    filtered = config.filtered_columns
-    text: dict[str, str] = {}
-    equals: dict[str, tuple[str, ...]] = {}
-    ranges: dict[str, tuple[Bound, Bound]] = {}
-    nulls: dict[str, NullFilter] = {}
+    filters = _Filters(text={}, equals={}, ranges={}, nulls={})
     skipped = _state_parameters(config)
     for key, value in values.items():
         if key in skipped:
             continue
-        prefix = next((prefix for prefix in FILTER_PREFIXES if key.startswith(prefix)), None)
-        if prefix is None:
-            raise ValueError(f"unknown parameter: {config.parameter(key)!r}")
-        name = key.removeprefix(prefix)
-        column = filtered.get(name)
-        if column is None:
-            raise ValueError(f"unknown filter column: {name!r}")
-        if column.filter not in FILTER_PREFIXES[prefix]:
-            raise ValueError(f"filter {config.parameter(key)!r} does not fit column type")
+        prefix, name, column = _filter_column(key, config)
         if prefix == TEXT_PREFIX:
-            if value.strip():
-                text[name] = value.strip()
+            _add_text(filters, name, value)
         elif prefix == EQUALS_PREFIX:
-            chosen = tuple(dict.fromkeys(raw.strip() for raw in every[key] if raw.strip()))
-            if chosen:
-                equals[name] = chosen
+            _add_equals(filters, name, every[key])
         elif prefix == NULL_PREFIX:
-            null_filter = last_choice(
-                every[key], NULL_CHOICES, f"invalid null filter for {config.parameter(key)!r}"
-            )
-            if null_filter:
-                nulls[name] = null_filter
+            _add_null(filters, name, every[key], config.parameter(key))
         else:
-            bound = _parse_bound(value, column, config.parameter(key))
-            lower, upper = ranges.get(name, (None, None))
-            ranges[name] = (bound, upper) if prefix == MIN_PREFIX else (lower, bound)
+            _add_bound(filters, prefix, column, value, config.parameter(key))
 
-    ranges = {name: bounds for name, bounds in ranges.items() if bounds != (None, None)}
-    return _Filters(text=text, equals=equals, ranges=ranges, nulls=nulls)
+    ranges = {name: bounds for name, bounds in filters.ranges.items() if bounds != (None, None)}
+    return filters._replace(ranges=ranges)
 
 
 def parse_state(parameters: Parameters, config: TableConfig) -> TableState:

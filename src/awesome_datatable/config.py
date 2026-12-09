@@ -186,7 +186,7 @@ class TableConfig:
     export_url: str | None = None
     export_name: str = "table"
 
-    def __post_init__(self) -> None:  # noqa: C901
+    def __post_init__(self) -> None:
         """Check the settings.
 
         Raises
@@ -200,15 +200,47 @@ class TableConfig:
         """
         if self.method not in ("get", "post"):
             raise ValueError(f"method must be 'get' or 'post': {self.method!r}")
+        self._check_page_sizes()
+        self._check_columns()
+        self._check_selection()
+
+    def _check_page_sizes(self) -> None:
+        """Check that the page size and every offered page size are positive.
+
+        Raises
+        ------
+        ValueError
+            If one of them is not positive.
+        """
         if self.page_size < 1:
             raise ValueError(f"page_size must be positive: {self.page_size}")
         if any(size < 1 for size in self.page_sizes):
             raise ValueError(f"page_sizes must be positive: {self.page_sizes}")
+
+    def _check_columns(self) -> None:
+        """Check that the column names are unique and the default sort column is sortable.
+
+        Raises
+        ------
+        ValueError
+            If a column name repeats, or the default sort column is not a
+            sortable column.
+        """
         names = [column.name for column in self.columns]
         if len(set(names)) != len(names):
             raise ValueError(f"column names must be unique: {names}")
         if self.default_sort is not None and self.default_sort not in self.sortable_columns:
             raise ValueError(f"default_sort is not a sortable column: {self.default_sort!r}")
+
+    def _check_selection(self) -> None:
+        """Check that a selectable table has a key and the selection limit fits.
+
+        Raises
+        ------
+        ValueError
+            If a selectable table has no key, or the selection limit is not a
+            positive integer or is set on a table without selection.
+        """
         if self.selectable and self.key is None:
             raise ValueError("a selectable table needs a key")
         if self.max_selected is not None:
