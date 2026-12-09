@@ -39,8 +39,18 @@ def _file_stems(page: Page) -> Locator:
     return page.locator("#files tbody tr td:nth-child(2)")
 
 
-def test_column_menus_filter_file_list(page: Page, server_url: str) -> None:  # noqa: PLR0915
-    """Value, bound, and null filters in the column menus and the search reload the file table."""
+def _keep_yield_pct_not_null(page: Page) -> None:
+    """Filter the file table to the rows with a ``yield_pct`` in its column menu."""
+    yield_pct = open_column_menu(_table(page), "yield_pct")
+    choose_null_filter(yield_pct, "Is not null")
+    apply_column_menu(yield_pct)
+    expect(_file_stems(page)).to_have_text(["run-1", "run-2"])
+
+
+def test_value_and_null_filters_in_a_column_menu_reload_the_file_table(
+    page: Page, server_url: str
+) -> None:
+    """A column menu's value filter and null filter combine, and choosing none clears them."""
     page.goto(server_url)
     stems = _file_stems(page)
     expect(stems).to_have_text(["run-1", "run-2", "run-10"])
@@ -72,7 +82,14 @@ def test_column_menus_filter_file_list(page: Page, server_url: str) -> None:  # 
     expect(stems).to_have_text(["run-1", "run-2", "run-10"])
     expect(filtered).to_have_count(0)
 
-    # Enter in a bound applies the draft.
+
+def test_enter_in_a_bound_applies_the_range_filter(page: Page, server_url: str) -> None:
+    """Enter in a bound of a column menu applies the draft, and the menu shows the bound again."""
+    page.goto(server_url)
+    stems = _file_stems(page)
+    expect(stems).to_have_text(["run-1", "run-2", "run-10"])
+    table = _table(page)
+
     yield_pct = open_column_menu(table, "yield_pct")
     yield_pct.get_by_label("yield_pct lower").fill("90")
     yield_pct.get_by_label("yield_pct lower").press("Enter")
@@ -84,9 +101,19 @@ def test_column_menus_filter_file_list(page: Page, server_url: str) -> None:  # 
     choose_null_filter(yield_pct, "Is not null")
     apply_column_menu(yield_pct)
     expect(stems).to_have_text(["run-1", "run-2"])
-    expect(filtered).to_have_count(1)
+    expect(table.locator("[data-dt-filtered]")).to_have_count(1)
 
-    # The search box above the table keeps the focus and the text across reloads.
+
+def test_search_box_keeps_the_focus_and_the_text_across_reloads(
+    page: Page, server_url: str
+) -> None:
+    """The search box above the table keeps the focus and the text while it reloads the table."""
+    page.goto(server_url)
+    stems = _file_stems(page)
+    expect(stems).to_have_text(["run-1", "run-2", "run-10"])
+    table = _table(page)
+    _keep_yield_pct_not_null(page)
+
     search = table.get_by_role("searchbox", name="Search")
     search.press_sequentially("1 RUN")
     expect(stems).to_have_text(["run-1"])
@@ -96,7 +123,7 @@ def test_column_menus_filter_file_list(page: Page, server_url: str) -> None:  # 
     search.press_sequentially("-")
     expect(page.locator("[data-dt-page-range]")).to_have_text("1–1 of 1")
     expect(search).to_have_value("1 RUN-")
-    expect(filtered).to_have_count(1)
+    expect(table.locator("[data-dt-filtered]")).to_have_count(1)
 
 
 def test_file_column_menu_searches_the_file_names(page: Page, server_url: str) -> None:
