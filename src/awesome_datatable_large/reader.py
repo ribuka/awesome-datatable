@@ -47,6 +47,7 @@ from .messages import (
     StatsValue,
     TableInfo,
     View,
+    ViewFilters,
 )
 
 # Seconds between two looks at a running read or summary and its cancel mark.
@@ -540,7 +541,7 @@ class LargeTableReader:
         """
         return self._info
 
-    def table_state(self, view: View) -> TableState:  # noqa: C901
+    def table_state(self, view: View) -> TableState:
         """Check a view against the table and return its filters as the data table's.
 
         Parameters
@@ -564,12 +565,49 @@ class LargeTableReader:
             cannot be read.
         """
         if view.sort is not None:
-            name = view.sort.column
-            if name not in self._kinds:
-                raise ValueError(f"unknown sort column: {name!r}")
-            if self._kinds[name] is None:
-                raise ValueError(f"column {name!r} cannot be sorted")
+            self._check_sort_column(view.sort.column)
         filters = view.filters
+        self._check_filter_columns(filters)
+        return TableState(
+            text=dict(filters.text),
+            equals=dict(filters.equals),
+            ranges=self._parse_ranges(filters.ranges),
+            nulls=dict(filters.nulls),  # type: ignore[arg-type]
+        )
+
+    def _check_sort_column(self, name: str) -> None:
+        """Check that a view can be sorted by a column.
+
+        Parameters
+        ----------
+        name : str
+            The column of the view's sort.
+
+        Raises
+        ------
+        ValueError
+            If the column is unknown or cannot be sorted
+            (``ColumnInfo.filter`` is ``None``).
+        """
+        if name not in self._kinds:
+            raise ValueError(f"unknown sort column: {name!r}")
+        if self._kinds[name] is None:
+            raise ValueError(f"column {name!r} cannot be sorted")
+
+    def _check_filter_columns(self, filters: ViewFilters) -> None:
+        """Check that every filter of a view names a column of a kind it takes.
+
+        Parameters
+        ----------
+        filters : ViewFilters
+            The view's filters.
+
+        Raises
+        ------
+        ValueError
+            If a filter names an unknown column, or a column whose kind it
+            does not take (``_FILTER_USES``).
+        """
         for kind, entries in (
             ("text", filters.text),
             ("equals", filters.equals),
@@ -583,24 +621,42 @@ class LargeTableReader:
                     raise ValueError(
                         f"filter {kind} does not fit column {name!r} of kind {self._kinds[name]}"
                     )
-        ranges: dict[str, tuple[Bound, Bound]] = {}
-        for name, bounds in filters.ranges.items():
+
+    def _parse_ranges(
+        self, ranges: dict[str, tuple[str | None, str | None]]
+    ) -> dict[str, tuple[Bound, Bound]]:
+        """Read the bounds of a view's range filters by their column's kind.
+
+        Parameters
+        ----------
+        ranges : dict[str, tuple[str or None, str or None]]
+            The bounds of each column as text, checked by
+            ``_check_filter_columns``; ``None`` for an open bound.
+
+        Returns
+        -------
+        dict[str, tuple[Bound, Bound]]
+            The bounds read with ``parse_bound`` as a ``"datetime"`` for a
+            datetime column and as a ``"number"`` otherwise.
+
+        Raises
+        ------
+        ValueError
+            If a bound cannot be read.
+        """
+        parsed: dict[str, tuple[Bound, Bound]] = {}
+        for name, bounds in ranges.items():
             kind: Literal["number", "datetime"] = (
                 "datetime" if self._kinds[name] == "datetime" else "number"
             )
-            parsed = []
+            values = []
             for text in bounds:
                 try:
-                    parsed.append(None if text is None else parse_bound(text, kind))
+                    values.append(None if text is None else parse_bound(text, kind))
                 except ValueError as error:
                     raise ValueError(f"invalid bound for ranges.{name}: {text!r}") from error
-            ranges[name] = (parsed[0], parsed[1])
-        return TableState(
-            text=dict(filters.text),
-            equals=dict(filters.equals),
-            ranges=ranges,
-            nulls=dict(filters.nulls),  # type: ignore[arg-type]
-        )
+            parsed[name] = (values[0], values[1])
+        return parsed
 
     def expression_filter(self, view: View) -> pl.Expr | None:
         """Return the polars expression of a view's expression filter, checked.
