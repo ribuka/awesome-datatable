@@ -227,7 +227,7 @@ def _state_parameters(config: TableConfig) -> frozenset[str]:
     return frozenset(name for name in STATE_PARAMETERS if optional.get(name, True))
 
 
-def _parse_filters(
+def _parse_filters(  # noqa: C901
     every: Mapping[str, Sequence[str]], values: Mapping[str, str], config: TableConfig
 ) -> _Filters:
     """Parse the column filters among the query parameters of a table.

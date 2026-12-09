@@ -27,9 +27,8 @@
 
 - Always use `uv run -m`.
 - NEVER use `python -m`.
-- Coding rules: [.agents/docs/common/python.md](.agents/docs/common/python.md), with these exceptions for this repository:
+- Coding rules: [.agents/docs/common/python.md](.agents/docs/common/python.md), with this exception for this repository:
   - The `__init__.py` of `awesome_datatable` and of `awesome_datatable_large` is a thin, explicit re-export of the package's public API (`__all__`; `tests/test_public_api.py`). Keep every other module's names imported from the module that defines them.
-  - ruff here checks the rule groups in `[tool.ruff.lint]` of `pyproject.toml` (`tests/test_lint_config.py`), not the complexity limits, `RUF100`, or `ARG` that python.md's "Lint" section describes.
 
 ## Tests
 

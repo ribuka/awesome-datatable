@@ -165,7 +165,7 @@ class SortedCopyReader(LargeTableReader):
         # Plan E: columns of the last read taken from copies.
         self.last_copied = 0
 
-    def _read(
+    def _read(  # noqa: C901, PLR0912
         self,
         request: ReadRequest,
         state: TableState | None,

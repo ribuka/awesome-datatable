@@ -42,8 +42,13 @@ CI runs all three on every pull request to `main`; the browser tests run in
 a job of their own (`e2e`).
 
 Besides its default rules, ruff checks import order (`I`), pyupgrade (`UP`),
-bugbear (`B`), NumPy-style docstrings (`D`), and type hints (`ANN`), as set in
-`[tool.ruff.lint]` of `pyproject.toml` (`tests/test_lint_config.py`).
+bugbear (`B`), NumPy-style docstrings (`D`), type hints (`ANN`), the
+complexity of functions (`C901`, `PLR0912`, `PLR0915`: a complexity of 10, 12
+branches, 50 statements), stale `noqa` marks (`RUF100`), unused arguments
+(`ARG`, not in tests), and the `SIM`, `C4`, `RET`, and `PIE` rules, as set in
+`[tool.ruff.lint]` of `pyproject.toml` (`tests/test_lint_config.py`). Functions
+that were over the complexity limits before they were checked carry
+`# noqa: <codes>` on their `def` line.
 
 The template tests render the macros with a bare Jinja2 environment (the
 `render` and `fragment` fixtures of `tests/conftest.py`) and read the HTML

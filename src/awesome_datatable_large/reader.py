@@ -540,7 +540,7 @@ class LargeTableReader:
         """
         return self._info
 
-    def table_state(self, view: View) -> TableState:
+    def table_state(self, view: View) -> TableState:  # noqa: C901
         """Check a view against the table and return its filters as the data table's.
 
         Parameters
@@ -788,7 +788,7 @@ class LargeTableReader:
             return CancelledResponse(seq=request.seq)
         return response
 
-    def _read(
+    def _read(  # noqa: C901, PLR0912
         self,
         request: ReadRequest,
         state: TableState | None,
@@ -928,7 +928,7 @@ class LargeTableReader:
             .drop(row)
         )
 
-    def _copy_for_read(self, running: _Running) -> Path | Literal[False] | None:
+    def _copy_for_read(self, running: _Running) -> Path | Literal[False] | None:  # noqa: C901, PLR0912
         """Return the copy of the table for a sorted read, if it can have it.
 
         Parameters
@@ -1277,7 +1277,7 @@ class LargeTableReader:
         dtype = pl.UInt32 if self._info.total_rows < 2**32 else pl.UInt64
         return lazy.select(pl.col(row).cast(dtype))
 
-    def _wait(
+    def _wait(  # noqa: C901
         self,
         running: _Running,
         queries: Sequence[pl.LazyFrame],

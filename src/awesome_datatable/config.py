@@ -186,7 +186,7 @@ class TableConfig:
     export_url: str | None = None
     export_name: str = "table"
 
-    def __post_init__(self) -> None:
+    def __post_init__(self) -> None:  # noqa: C901
         """Check the settings.
 
         Raises
