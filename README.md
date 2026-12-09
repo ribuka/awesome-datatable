@@ -781,7 +781,7 @@ expression_reader = LargeTableReader(
   [Sort and filter caches](#sort-and-filter-caches)): `True` starts it in a
   background thread when the reader is made, and sorted reads read the
   table itself until it is ready; the background copy waits while reads
-  run, so it is ready about 26 seconds (on 100 million rows by 60 columns)
+  run, so it is ready about 34 seconds (on 100 million rows by 60 columns)
   after reads stop. `False` makes it in the first sorted read (which then
   takes about 30 seconds on that table, and which `cancel` stops).
 - `reader.close()` stops the copy being made in the background and returns
@@ -1071,14 +1071,16 @@ The copy of the table, for sorted reads:
   copy of other files or of another `cache_key`, and no cache of row
   numbers. A copy that cannot be deleted (for example one still open) is
   left.
-- The copy made in the background takes 262,144 rows of the table at a
+- The copy made in the background takes 1,048,576 rows of the table at a
   time, and before each batch waits until no read is running and the last
   one ended 0.5 seconds ago, so that reads do not compete with it for the
-  CPU and the disk. With no reads it takes about 26 seconds on 100 million
-  rows by 60 columns; while reads keep coming it does not move on, and is
-  ready about 26 to 33 seconds after they stop.
+  CPU and the disk. For a list of files, a batch is read only after that
+  wait; for a `LazyFrame`, polars reads a few batches ahead. With no
+  reads it takes about 33 seconds on 100 million rows by 60 columns; while
+  reads keep coming it does not move on, and is ready about 34 seconds
+  after they stop.
 - Until the copy is ready, sorted reads read the table itself: on that
-  table about 1.06 seconds at the median and 1.18 at the 95th percentile
+  table about 1.05 seconds at the median and 1.17 at the 95th percentile
   (the limit is 1.2; the table is read from the disk where the operating
   system's file cache does not hold it). Reads with no sort take about
   0.08 seconds at the 95th percentile. Sorted reads switch to the copy once

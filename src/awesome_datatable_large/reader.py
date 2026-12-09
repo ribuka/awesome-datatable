@@ -77,7 +77,7 @@ COPY_SUFFIX = ".copy.parquet"
 # time; it takes the next ones only once no read has run for
 # ``COPY_RESUME_DELAY`` seconds, so that reads do not share the CPU with it
 # (docs/spec.md, "写しを作っている間の読み出し（#73）").
-COPY_BATCH = 262_144
+COPY_BATCH = 1_048_576
 COPY_RESUME_DELAY = 0.5
 
 # The filters each kind of column takes (``ColumnInfo.filter``), as the data
@@ -1361,9 +1361,9 @@ class LargeTableReader:
         -------
         pl.LazyFrame
             As ``_copy_query``, but the table is taken ``COPY_BATCH`` rows
-            at a time, each batch once no read has run for
-            ``COPY_RESUME_DELAY`` seconds (``_yield_to_reads``). The query
-            fails once ``close`` is called.
+            at a time (``_batches_of_files`` or ``_batches_of_lazy``), with
+            a wait for the reads (``_yield_to_reads``) between two batches.
+            The query fails once ``close`` is called.
         """
 
         def batches(
@@ -1379,15 +1379,101 @@ class LargeTableReader:
                 lazy = lazy.filter(predicate)
             if n_rows is not None:
                 lazy = lazy.head(n_rows)
-            self._yield_to_reads()
-            for frame in lazy.collect_batches(chunk_size=COPY_BATCH):
-                yield frame
-                self._yield_to_reads()
+            if self._paths is None:
+                return self._batches_of_lazy(lazy)
+            return self._batches_of_files(lazy)
 
         source = register_io_source(batches, schema=self._schema)
         return source.sink_parquet(
             temporary, compression="zstd", row_group_size=COPY_ROW_GROUP, lazy=True
         )
+
+    def _batches_of_files(self, lazy: pl.LazyFrame) -> Iterator[pl.DataFrame]:
+        """Yield the rows of a table of files, ``COPY_BATCH`` at a time.
+
+        Parameters
+        ----------
+        lazy : pl.LazyFrame
+            The table (``pl.scan_parquet`` of the files), which reads a
+            slice without reading the rows before it.
+
+        Yields
+        ------
+        pl.DataFrame
+            Each batch, in order.
+
+        Notes
+        -----
+        A batch is read (``_read_copy_batch``) only after the wait for the
+        reads (``_yield_to_reads``), while the batch before it is written,
+        so a read that starts during the making of the copy shares the CPU
+        and the disk with at most one batch read and one batch written.
+        """
+        start = 0
+        self._yield_to_reads()
+        # The batch being read, until it is fetched.
+        reading: InProcessQuery | None = self._read_copy_batch(lazy, start)
+        try:
+            while reading is not None:
+                query, reading = reading, None
+                frame = query.fetch_blocking()
+                if frame.height < COPY_BATCH:
+                    if frame.height:
+                        yield frame
+                    return
+                self._yield_to_reads()
+                start += COPY_BATCH
+                reading = self._read_copy_batch(lazy, start)
+                yield frame
+        finally:
+            # Polars stopped taking batches (the copy is stopped): a batch
+            # still being read is held until it ends (``_keep_until_ended``).
+            if reading is not None:
+                reading.cancel()
+                _keep_until_ended(reading)
+
+    def _read_copy_batch(self, lazy: pl.LazyFrame, start: int) -> InProcessQuery:
+        """Start reading one batch of the copy made in the background.
+
+        Parameters
+        ----------
+        lazy : pl.LazyFrame
+            The table.
+        start : int
+            The first row of the batch.
+
+        Returns
+        -------
+        InProcessQuery
+            ``lazy.slice(start, COPY_BATCH)``, running in the background.
+        """
+        return lazy.slice(start, COPY_BATCH).collect(background=True)
+
+    def _batches_of_lazy(self, lazy: pl.LazyFrame) -> Iterator[pl.DataFrame]:
+        """Yield the rows of a lazy frame, ``COPY_BATCH`` at a time.
+
+        Parameters
+        ----------
+        lazy : pl.LazyFrame
+            The table: a lazy frame of the application, whose slices may
+            each run its whole query again.
+
+        Yields
+        ------
+        pl.DataFrame
+            Each batch, in order (``collect_batches``).
+
+        Notes
+        -----
+        The wait for the reads (``_yield_to_reads``) is between two batches
+        taken from polars, but polars goes on reading ahead until its buffer
+        of batches is full, so a read may share the CPU with more than one
+        batch (docs/spec.md, "写しを作っている間の読み出し（#73）").
+        """
+        self._yield_to_reads()
+        for frame in lazy.collect_batches(chunk_size=COPY_BATCH):
+            yield frame
+            self._yield_to_reads()
 
     def _yield_to_reads(self) -> None:
         """Wait until no read has run for ``COPY_RESUME_DELAY`` seconds.

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+from polars.lazyframe.in_process import InProcessQuery
 
 from awesome_datatable_large import (
     CancelledResponse,
@@ -662,6 +663,62 @@ def test_the_background_copy_waits_while_reads_run(
     assert _copies(cache_dir) == [reader.copy_path()]
     assert _read(reader, SORT, seq=2).row_numbers == [4, 0, 2, 5, 3, 1, 6]
     reader.close()
+
+
+class _CountingReader(_HeldReader):
+    """A held reader that counts the batches its background copy starts reading, slowly."""
+
+    def __init__(self, files: list[Path], *, cache_dir: Path) -> None:
+        self.batches_read = 0
+        super().__init__(files, cache_dir=cache_dir)
+
+    def _read_copy_batch(self, lazy: pl.LazyFrame, start: int) -> InProcessQuery:
+        self.batches_read += 1
+        time.sleep(0.05)
+        return super()._read_copy_batch(lazy, start)
+
+
+def test_the_background_copy_reads_no_batch_ahead_while_a_read_runs(
+    tmp_path: Path, cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that starts while the copy is made lets at most the batch being read go on."""
+    monkeypatch.setattr(reader_module, "COPY_BATCH", 2)
+    path = tmp_path / "rows.parquet"
+    pl.DataFrame({"a": list(range(61))}).write_parquet(path)
+    reader = _CountingReader([path], cache_dir=cache_dir)
+    _wait_for(lambda: reader.batches_read >= 3)
+
+    held, _ = _start(reader, seq=_HeldReader.HELD_SEQ, view=View())
+    assert reader.holding.wait(10.0)
+    started = reader.batches_read
+    time.sleep(1.0)
+
+    assert reader.batches_read <= started + 1
+    assert not reader.copy_path().exists()
+    reader.let_go.set()
+    held.join(timeout=10.0)
+    _wait_for(lambda: reader.copy_path().exists())
+    assert pl.read_parquet(reader.copy_path())["a"].to_list() == list(range(61))
+    reader.close()
+
+
+def test_close_stops_a_background_copy_of_files_between_batches(
+    tmp_path: Path, cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``close`` while batches of files are read stops the copy and leaves no file of it."""
+    monkeypatch.setattr(reader_module, "COPY_BATCH", 2)
+    path = tmp_path / "rows.parquet"
+    pl.DataFrame({"a": list(range(61))}).write_parquet(path)
+    reader = _CountingReader([path], cache_dir=cache_dir)
+    _wait_for(lambda: reader.batches_read >= 3)
+
+    started = time.perf_counter()
+    reader.close()
+
+    assert time.perf_counter() - started < 5.0
+    assert not reader.copy_path().exists()
+    assert not list(cache_dir.glob("*.tmp"))
+    assert _read(reader, SORT).row_numbers[:3] == [60, 59, 58]
 
 
 def test_close_stops_a_background_copy_that_waits_for_reads(
