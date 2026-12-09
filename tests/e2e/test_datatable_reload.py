@@ -7,6 +7,7 @@ import re
 import pytest
 from datatable_menu import apply_button, apply_column_menu, open_column_menu
 from playwright.sync_api import Locator, Page, Route, expect
+from waiting import wait_for
 
 pytestmark = pytest.mark.e2e
 
@@ -132,6 +133,7 @@ def test_reload_shows_that_the_table_is_busy(
     expect(table.locator('[data-dt-column="yield_pct"] .dt-sort-mark')).to_have_text("▼")
     expect(table.locator('[data-dt-column="stem"] .dt-sort-mark')).to_have_text("")
     expect(stems).to_have_text(["run-1", "run-2", "run-10"])
+    wait_for(page, lambda: len(held_routes) == 1)
     held_routes[0].continue_()
     page.unroute("**/files?*", hold)
 

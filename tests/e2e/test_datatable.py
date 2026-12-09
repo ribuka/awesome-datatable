@@ -20,6 +20,7 @@ from datatable_menu import (
     open_column_menu,
 )
 from playwright.sync_api import Locator, Page, Route, expect
+from waiting import wait_for
 
 pytestmark = pytest.mark.e2e
 
@@ -662,13 +663,15 @@ def test_page_move_replacing_a_pending_one_is_asked_once(
     number.fill("3")
     number.press("Enter")
     number.press("Tab")
-    page.wait_for_timeout(300)
-    page.unroute("**/files?*")
-    for route in held_routes:
+    wait_for(page, lambda: len(asked) >= 2)
+    for route in list(held_routes):
         # Unlike continue_, passing on does not fail for a request the page aborted.
         route.fallback()
 
     expect(stems).to_have_text(["run-10"])
+    # A request asked for by leaving the input would still be held here and keep the table busy.
+    expect(_table(page)).not_to_have_attribute("aria-busy", "true")
+    page.unroute("**/files?*")
     assert asked == ["2", "3"]
 
 
