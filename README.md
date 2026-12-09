@@ -1078,6 +1078,10 @@ The copy of the table, for sorted reads:
   take their rows) only after that wait. With no reads it takes about 33
   seconds on 100 million rows by 60 columns; while reads keep coming it
   does not move on, and is ready about 34 seconds after they stop.
+- A process makes one copy in the background at a time: the copies of
+  other readers wait until it is ready or stopped, because each one holds
+  a polars thread while it waits. With fewer than 2 polars threads the
+  copy does not wait for reads.
 - Until the copy is ready, sorted reads read the table itself: on that
   table about 1.05 seconds at the median and 1.17 at the 95th percentile
   (the limit is 1.2; the table is read from the disk where the operating

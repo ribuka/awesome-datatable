@@ -79,6 +79,15 @@ COPY_SUFFIX = ".copy.parquet"
 # (docs/spec.md, "写しを作っている間の読み出し（#73）").
 COPY_BATCH = 1_048_576
 COPY_RESUME_DELAY = 0.5
+# Polars threads below which the copy is made without the waits for the reads:
+# the batches are taken on a polars thread (``_copy_batches``), which waits
+# there, and each batch is read on another one.
+COPY_WAIT_THREADS = 2
+
+# Held while a copy is made in the background in this process: each one holds
+# a polars thread while it waits, so the copies of several readers would hold
+# them all and leave none for the reads and the batches.
+_BACKGROUND_COPY = threading.Lock()
 
 # The filters each kind of column takes (``ColumnInfo.filter``), as the data
 # table's ``FILTER_PREFIXES``.
@@ -1363,7 +1372,9 @@ class LargeTableReader:
             As ``_copy_query``, but the table is taken ``COPY_BATCH`` rows
             at a time (``_copy_batches``), with a wait for the reads
             (``_yield_to_reads``) before each batch is read. The query
-            fails once ``close`` is called.
+            fails once ``close`` is called. With fewer than
+            ``COPY_WAIT_THREADS`` polars threads it is ``_copy_query``,
+            which does not wait.
         """
 
         def batches(
@@ -1381,6 +1392,8 @@ class LargeTableReader:
                 lazy = lazy.head(n_rows)
             return self._copy_batches(lazy)
 
+        if pl.thread_pool_size() < COPY_WAIT_THREADS:
+            return self._copy_query(temporary)
         source = register_io_source(batches, schema=self._schema)
         return source.sink_parquet(
             temporary, compression="zstd", row_group_size=COPY_ROW_GROUP, lazy=True
@@ -1509,10 +1522,28 @@ class LargeTableReader:
         -----
         The copy is written to a temporary file and renamed when it is
         whole, under the lock of its name, as a cache. It waits while reads
-        run (``_background_copy_query``). ``cancel`` of a read does not
+        run (``_background_copy_query``), and for the copies of other
+        readers in this process, made one at a time (``_BACKGROUND_COPY``).
+        ``cancel`` of a read does not
         stop it; ``close`` does, and the temporary file is removed once
         polars has stopped. A copy that fails is not tried again, and
         sorted reads go on reading the table itself.
+        """
+        while not _BACKGROUND_COPY.acquire(timeout=POLL_INTERVAL):
+            if self._background.cancelled.is_set():
+                return
+        try:
+            self._make_copy_in_turn(path)
+        finally:
+            _BACKGROUND_COPY.release()
+
+    def _make_copy_in_turn(self, path: Path) -> None:
+        """Make the copy of the table in the background; ``_BACKGROUND_COPY`` is held.
+
+        Parameters
+        ----------
+        path : Path
+            The copy to make (``copy_path``).
         """
         lock = self._cache_lock(path.name)
         while not lock.acquire(timeout=POLL_INTERVAL):
