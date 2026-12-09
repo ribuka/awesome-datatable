@@ -437,6 +437,9 @@ class SortedCopyReader(LargeTableReader):
         if missing:
             parts.append(read_rows(self._lazy, missing, row_numbers))
         self.last_copied = len(ready)
+        if not parts:
+            # No columns to read: ``pl.concat`` refuses an empty list.
+            return pl.DataFrame()
         return pl.concat(parts, how="horizontal").select(names)
 
     def want_copies(self, cache: Path, names: Sequence[str]) -> None:
