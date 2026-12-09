@@ -165,7 +165,7 @@ class SortedCopyReader(LargeTableReader):
         # Plan E: columns of the last read taken from copies.
         self.last_copied = 0
 
-    def _read(  # noqa: C901, PLR0912
+    def _read(
         self,
         request: ReadRequest,
         state: TableState | None,
@@ -200,45 +200,14 @@ class SortedCopyReader(LargeTableReader):
         columns = info.columns[slice(*_cut(request.columns, info.total_columns))]
         names = [column.name for column in columns]
         if self.plan == "F":
-            copy = self.f_copy_path()
-            if not copy.exists():
-                with self._copy_lock:
-                    if not copy.exists():
-                        _replace_from_temporary(
-                            copy,
-                            lambda temporary: self._lazy.sink_parquet(
-                                temporary, compression="zstd", row_group_size=F_ROW_GROUP
-                            ),
-                        )
+            self._make_f_copy()
         numbers = pl.scan_parquet(cache)
         total = numbers.select(pl.len()).collect().item()
         rows = _cut(request.rows, total)
-        row_numbers: list[int] = []
-        frame = pl.DataFrame()
-        if rows[0] < rows[1]:
-            if self.plan == "D":
-                copy = self.d_copy_path(cache)
-                if not copy.exists():
-                    with self._copy_lock:
-                        if not copy.exists():
-                            self._write_d_copy(cache, copy)
-                row = _free_name(list(self._schema))
-                found = (
-                    pl.scan_parquet(copy)
-                    .select([row, *names])
-                    .slice(rows[0], rows[1] - rows[0])
-                    .collect()
-                )
-                row_numbers = found.get_column(row).to_list()
-                frame = found.drop(row)
-            else:
-                row_numbers = numbers.slice(rows[0], rows[1] - rows[0]).collect().to_series().to_list()
-                if self.plan == "F":
-                    frame = read_rows(pl.scan_parquet(self.f_copy_path()), names, row_numbers)
-                else:
-                    frame = self._read_e(cache, names, rows, row_numbers, running)
-                    if frame is None:
-                        return None
+        found = self._read_plan(cache, numbers, names, rows, running)
+        if found is None:
+            return None
+        row_numbers, frame = found
         cells = (
             [_cell_texts(frame.get_column(name)) for name in names]
             if row_numbers
@@ -253,6 +222,94 @@ class SortedCopyReader(LargeTableReader):
             cells=cells,
             row_numbers=row_numbers,
         )
+
+    def _read_plan(
+        self,
+        cache: Path,
+        numbers: pl.LazyFrame,
+        names: list[str],
+        rows: tuple[int, int],
+        running: _Running,
+    ) -> tuple[list[int], pl.DataFrame] | None:
+        """Read the rows of a sorted view with the plan (D, E, or F).
+
+        Parameters
+        ----------
+        cache : Path
+            The cache of the view's row numbers.
+        numbers : pl.LazyFrame
+            The same cache, scanned.
+        names : list[str]
+            Columns to read.
+        rows : tuple[int, int]
+            Positions in the view, cut to its rows.
+        running : _Running
+            The read.
+
+        Returns
+        -------
+        tuple[list[int], pl.DataFrame] or None
+            The row numbers of the positions and their columns (none for an
+            empty span), or ``None`` when the read was cancelled.
+        """
+        if rows[0] >= rows[1]:
+            return [], pl.DataFrame()
+        if self.plan == "D":
+            return self._read_d(cache, names, rows)
+        row_numbers = numbers.slice(rows[0], rows[1] - rows[0]).collect().to_series().to_list()
+        if self.plan == "F":
+            return row_numbers, read_rows(pl.scan_parquet(self.f_copy_path()), names, row_numbers)
+        frame = self._read_e(cache, names, rows, row_numbers, running)
+        if frame is None:
+            return None
+        return row_numbers, frame
+
+    def _make_f_copy(self) -> None:
+        """Make the copy of plan F when it does not exist yet."""
+        copy = self.f_copy_path()
+        if copy.exists():
+            return
+        with self._copy_lock:
+            if not copy.exists():
+                _replace_from_temporary(
+                    copy,
+                    lambda temporary: self._lazy.sink_parquet(
+                        temporary, compression="zstd", row_group_size=F_ROW_GROUP
+                    ),
+                )
+
+    def _read_d(
+        self, cache: Path, names: list[str], rows: tuple[int, int]
+    ) -> tuple[list[int], pl.DataFrame]:
+        """Read the rows of plan D: a slice of the view's copy, made first if needed.
+
+        Parameters
+        ----------
+        cache : Path
+            The cache of the view's row numbers.
+        names : list[str]
+            Columns to read.
+        rows : tuple[int, int]
+            Positions in the view, a nonempty span.
+
+        Returns
+        -------
+        tuple[list[int], pl.DataFrame]
+            The row numbers of the positions and their columns.
+        """
+        copy = self.d_copy_path(cache)
+        if not copy.exists():
+            with self._copy_lock:
+                if not copy.exists():
+                    self._write_d_copy(cache, copy)
+        row = _free_name(list(self._schema))
+        found = (
+            pl.scan_parquet(copy)
+            .select([row, *names])
+            .slice(rows[0], rows[1] - rows[0])
+            .collect()
+        )
+        return found.get_column(row).to_list(), found.drop(row)
 
     def f_copy_path(self) -> Path:
         """Return the copy of plan F, one per input.
