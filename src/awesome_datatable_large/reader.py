@@ -100,6 +100,28 @@ class _Running:
     cancelled: threading.Event = field(default_factory=threading.Event)
 
 
+@dataclass(frozen=True)
+class _Page:
+    """The rows of a read, before they are put in its response.
+
+    Parameters
+    ----------
+    total : int
+        Rows of the view (of the table without a sort or filter).
+    rows : tuple[int, int]
+        The rows read, ``[start, end)``, cut to ``total``.
+    row_numbers : list[int]
+        Their position in the input, in the view's order.
+    cells : list[list[str or None]]
+        The cells of each column read, as text.
+    """
+
+    total: int
+    rows: tuple[int, int]
+    row_numbers: list[int]
+    cells: list[list[str | None]]
+
+
 @dataclass(eq=False)
 class _StatsJob:
     """The counting of a column's summary, shared by the requests for it.
@@ -844,7 +866,7 @@ class LargeTableReader:
             return CancelledResponse(seq=request.seq)
         return response
 
-    def _read(  # noqa: C901, PLR0912
+    def _read(
         self,
         request: ReadRequest,
         state: TableState | None,
@@ -873,63 +895,192 @@ class LargeTableReader:
         columns = info.columns[slice(*_cut(request.columns, info.total_columns))]
         names = [column.name for column in columns]
         if state is None:
-            total = info.total_rows
-            rows = _cut(request.rows, total)
-            row_numbers = list(range(*rows))
-            if rows[0] == rows[1] or not names:
-                cells: list[list[str | None]] = [[] for _ in names]
-            else:
-                query = self._lazy.select(names).slice(rows[0], rows[1] - rows[0])
-                frames = self._wait(running, [query])
-                if frames is None:
-                    return None
-                cells = [_cell_texts(frames[0].get_column(name)) for name in names]
+            page = self._read_in_order(request.rows, names, running)
         else:
-            path = self._cache(request.view, state, expression, running)
-            if path is None:
-                return None
-            table = self._lazy
-            if request.view.sort is not None:
-                copy = self._copy_for_read(running)
-                if copy is False:
-                    return None
-                if copy is not None:
-                    table = pl.scan_parquet(copy)
-            numbers = pl.scan_parquet(path)
-            counted = self._wait(running, [numbers.select(pl.len())])
-            if counted is None:
-                return None
-            total = counted[0].item()
-            rows = _cut(request.rows, total)
-            row_numbers = []
-            if rows[0] < rows[1]:
-                found = self._wait(running, [numbers.slice(rows[0], rows[1] - rows[0])])
-                if found is None:
-                    return None
-                row_numbers = found[0].to_series().to_list()
-            if not row_numbers or not names:
-                cells = [[] for _ in names]
-            else:
-                try:
-                    frame = self._read_rows(running, table, names, row_numbers)
-                except FileNotFoundError:
-                    # The copy was removed by a copy of a newer version of
-                    # the files since this read found it: read the table.
-                    if table is self._lazy:
-                        raise
-                    frame = self._read_rows(running, self._lazy, names, row_numbers)
-                if frame is None:
-                    return None
-                cells = [_cell_texts(frame.get_column(name)) for name in names]
+            page = self._read_in_view(request, state, expression, names, running)
+        if page is None:
+            return None
         return ReadResponse(
             seq=request.seq,
-            total_rows=total,
+            total_rows=page.total,
             total_columns=info.total_columns,
-            rows=rows,
+            rows=page.rows,
             columns=columns,
-            cells=cells,
-            row_numbers=row_numbers,
+            cells=page.cells,
+            row_numbers=page.row_numbers,
         )
+
+    def _read_in_order(
+        self, rows: tuple[int, int], names: list[str], running: _Running
+    ) -> _Page | None:
+        """Read rows of the table in its order, without a sort or filter.
+
+        Parameters
+        ----------
+        rows : tuple[int, int]
+            The rows asked for, ``[start, end)``.
+        names : list[str]
+            Columns to read.
+        running : _Running
+            The read, by which ``cancel`` stops its query.
+
+        Returns
+        -------
+        _Page or None
+            The rows, or ``None`` when the read was cancelled.
+        """
+        total = self._info.total_rows
+        cut = _cut(rows, total)
+        row_numbers = list(range(*cut))
+        if cut[0] == cut[1] or not names:
+            return _Page(total, cut, row_numbers, [[] for _ in names])
+        query = self._lazy.select(names).slice(cut[0], cut[1] - cut[0])
+        frames = self._wait(running, [query])
+        if frames is None:
+            return None
+        cells = [_cell_texts(frames[0].get_column(name)) for name in names]
+        return _Page(total, cut, row_numbers, cells)
+
+    def _read_in_view(
+        self,
+        request: ReadRequest,
+        state: TableState,
+        expression: pl.Expr | None,
+        names: list[str],
+        running: _Running,
+    ) -> _Page | None:
+        """Read rows of a view through the cache of its row numbers.
+
+        Parameters
+        ----------
+        request : ReadRequest
+            The ranges and the view.
+        state : TableState
+            The view's filters, checked.
+        expression : pl.Expr or None
+            The view's expression filter, checked; ``None`` without one.
+        names : list[str]
+            Columns to read.
+        running : _Running
+            The read, by which ``cancel`` stops its queries.
+
+        Returns
+        -------
+        _Page or None
+            The rows, or ``None`` when the read was cancelled.
+        """
+        path = self._cache(request.view, state, expression, running)
+        if path is None:
+            return None
+        table = self._table_for_read(request.view, running)
+        if table is None:
+            return None
+        numbers = pl.scan_parquet(path)
+        counted = self._wait(running, [numbers.select(pl.len())])
+        if counted is None:
+            return None
+        total = counted[0].item()
+        rows = _cut(request.rows, total)
+        row_numbers = self._view_row_numbers(numbers, rows, running)
+        if row_numbers is None:
+            return None
+        cells = self._cells_of_rows(running, table, names, row_numbers)
+        if cells is None:
+            return None
+        return _Page(total, rows, row_numbers, cells)
+
+    def _table_for_read(self, view: View, running: _Running) -> pl.LazyFrame | None:
+        """Return the table that a read of a view takes its cells from.
+
+        Parameters
+        ----------
+        view : View
+            The view read.
+        running : _Running
+            The read, by which ``cancel`` stops the making of the copy.
+
+        Returns
+        -------
+        pl.LazyFrame or None
+            The copy of the table (``_copy_for_read``) for a sorted view
+            when it has one, the table itself otherwise, or ``None`` when
+            the read was cancelled while it made the copy or waited for it.
+        """
+        if view.sort is None:
+            return self._lazy
+        copy = self._copy_for_read(running)
+        if copy is False:
+            return None
+        if copy is None:
+            return self._lazy
+        return pl.scan_parquet(copy)
+
+    def _view_row_numbers(
+        self, numbers: pl.LazyFrame, rows: tuple[int, int], running: _Running
+    ) -> list[int] | None:
+        """Read the row numbers of a span of a view from its cache.
+
+        Parameters
+        ----------
+        numbers : pl.LazyFrame
+            The cache of the view's row numbers.
+        rows : tuple[int, int]
+            The span, ``[start, end)``, cut to the view's rows.
+        running : _Running
+            The read, by which ``cancel`` stops its query.
+
+        Returns
+        -------
+        list[int] or None
+            The row numbers in the view's order (none for an empty span),
+            or ``None`` when the read was cancelled.
+        """
+        if rows[0] >= rows[1]:
+            return []
+        found = self._wait(running, [numbers.slice(rows[0], rows[1] - rows[0])])
+        if found is None:
+            return None
+        return found[0].to_series().to_list()
+
+    def _cells_of_rows(
+        self,
+        running: _Running,
+        table: pl.LazyFrame,
+        names: list[str],
+        row_numbers: list[int],
+    ) -> list[list[str | None]] | None:
+        """Read the cells of rows by their row numbers, as text.
+
+        Parameters
+        ----------
+        running : _Running
+            The read, by which ``cancel`` stops its queries.
+        table : pl.LazyFrame
+            The table, or its copy (``_table_for_read``).
+        names : list[str]
+            Columns to read.
+        row_numbers : list[int]
+            Rows to read, in the view's order.
+
+        Returns
+        -------
+        list[list[str or None]] or None
+            The cells of each column, or ``None`` when the read was
+            cancelled.
+        """
+        if not row_numbers or not names:
+            return [[] for _ in names]
+        try:
+            frame = self._read_rows(running, table, names, row_numbers)
+        except FileNotFoundError:
+            # The copy was removed by a copy of a newer version of the files
+            # since this read found it: read the table.
+            if table is self._lazy:
+                raise
+            frame = self._read_rows(running, self._lazy, names, row_numbers)
+        if frame is None:
+            return None
+        return [_cell_texts(frame.get_column(name)) for name in names]
 
     def _read_rows(
         self,
