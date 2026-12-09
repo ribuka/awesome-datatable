@@ -39,7 +39,7 @@ def _file_stems(page: Page) -> Locator:
     return page.locator("#files tbody tr td:nth-child(2)")
 
 
-def test_column_menus_filter_file_list(page: Page, server_url: str) -> None:
+def test_column_menus_filter_file_list(page: Page, server_url: str) -> None:  # noqa: PLR0915
     """Value, bound, and null filters in the column menus and the search reload the file table."""
     page.goto(server_url)
     stems = _file_stems(page)
