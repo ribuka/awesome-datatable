@@ -1,4 +1,4 @@
-"""Tests that ruff enforces the docstring and type hint rules of AGENTS.md."""
+"""Tests that ruff enforces the docstring and type hint rules of .agents/docs/common/python.md."""
 
 from __future__ import annotations
 
