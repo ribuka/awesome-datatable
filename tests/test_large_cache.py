@@ -620,8 +620,10 @@ class _HeldReader(LargeTableReader):
 
     HELD_SEQ = 99
 
-    def __init__(self, files: list[Path], *, cache_dir: Path) -> None:
-        super().__init__(files, cache_dir=cache_dir)
+    def __init__(
+        self, source: list[Path] | pl.LazyFrame, *, cache_dir: Path, cache_key: str | None = None
+    ) -> None:
+        super().__init__(source, cache_dir=cache_dir, cache_key=cache_key)
         self.holding = threading.Event()
         self.let_go = threading.Event()
 
@@ -668,9 +670,11 @@ def test_the_background_copy_waits_while_reads_run(
 class _CountingReader(_HeldReader):
     """A held reader that counts the batches its background copy starts reading, slowly."""
 
-    def __init__(self, files: list[Path], *, cache_dir: Path) -> None:
+    def __init__(
+        self, source: list[Path] | pl.LazyFrame, *, cache_dir: Path, cache_key: str | None = None
+    ) -> None:
         self.batches_read = 0
-        super().__init__(files, cache_dir=cache_dir)
+        super().__init__(source, cache_dir=cache_dir, cache_key=cache_key)
 
     def _read_copy_batch(self, lazy: pl.LazyFrame, start: int) -> InProcessQuery:
         self.batches_read += 1
@@ -678,22 +682,40 @@ class _CountingReader(_HeldReader):
         return super()._read_copy_batch(lazy, start)
 
 
+@pytest.mark.parametrize("kind", ["files", "lazy"])
 def test_the_background_copy_reads_no_batch_ahead_while_a_read_runs(
-    tmp_path: Path, cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+    kind: str, tmp_path: Path, cache_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A read that starts while the copy is made lets at most the batch being read go on."""
+    """A read that starts while the copy is made lets at most the batch being read go on.
+
+    For a lazy frame, the rows it computes are counted too: polars computes
+    none ahead while the read runs.
+    """
     monkeypatch.setattr(reader_module, "COPY_BATCH", 2)
-    path = tmp_path / "rows.parquet"
-    pl.DataFrame({"a": list(range(61))}).write_parquet(path)
-    reader = _CountingReader([path], cache_dir=cache_dir)
+    computed: list[int] = []
+
+    def count(column: pl.Series) -> pl.Series:
+        computed.append(len(column))
+        return column
+
+    if kind == "files":
+        path = tmp_path / "rows.parquet"
+        pl.DataFrame({"a": list(range(61))}).write_parquet(path)
+        reader = _CountingReader([path], cache_dir=cache_dir)
+    else:
+        lazy = pl.LazyFrame({"a": list(range(61))}).select(
+            pl.col("a").map_batches(count, return_dtype=pl.Int64)
+        )
+        reader = _CountingReader(lazy, cache_dir=cache_dir, cache_key="counted")
     _wait_for(lambda: reader.batches_read >= 3)
 
     held, _ = _start(reader, seq=_HeldReader.HELD_SEQ, view=View())
     assert reader.holding.wait(10.0)
-    started = reader.batches_read
+    started, computed_before = reader.batches_read, len(computed)
     time.sleep(1.0)
 
     assert reader.batches_read <= started + 1
+    assert len(computed) <= computed_before + 1
     assert not reader.copy_path().exists()
     reader.let_go.set()
     held.join(timeout=10.0)

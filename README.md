@@ -1074,11 +1074,10 @@ The copy of the table, for sorted reads:
 - The copy made in the background takes 1,048,576 rows of the table at a
   time, and before each batch waits until no read is running and the last
   one ended 0.5 seconds ago, so that reads do not compete with it for the
-  CPU and the disk. For a list of files, a batch is read only after that
-  wait; for a `LazyFrame`, polars reads a few batches ahead. With no
-  reads it takes about 33 seconds on 100 million rows by 60 columns; while
-  reads keep coming it does not move on, and is ready about 34 seconds
-  after they stop.
+  CPU and the disk; a batch is read (as a slice of the table, as reads
+  take their rows) only after that wait. With no reads it takes about 33
+  seconds on 100 million rows by 60 columns; while reads keep coming it
+  does not move on, and is ready about 34 seconds after they stop.
 - Until the copy is ready, sorted reads read the table itself: on that
   table about 1.05 seconds at the median and 1.17 at the 95th percentile
   (the limit is 1.2; the table is read from the disk where the operating
