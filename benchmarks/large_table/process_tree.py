@@ -12,6 +12,11 @@ reads the memory of the child (the uv launcher) and of all its descendants
   processes need not be at the same time, so the sum is an upper bound.
 - For reference, the largest sum of ``rss`` over the processes at one time.
 
+With ``--wait-quiet``, it first waits until the machine is quiet, and records
+the load of the machine (CPU and disk) of those seconds and every second
+while the command runs, and the other heavy processes seen while it runs
+(``machine_load``).
+
 psutil is not a dependency of the package or of the dev group; it is only
 added with ``uv run --with psutil`` to run this script.
 """
@@ -25,6 +30,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import psutil
+
+from benchmarks.large_table.machine_load import (
+    SAMPLE_SECONDS,
+    LoadWatch,
+    own_processes,
+    wait_until_quiet,
+)
 
 
 def _peak_of(info: object) -> int:
@@ -43,7 +55,9 @@ def _peak_of(info: object) -> int:
     return int(getattr(info, "peak_wset", info.rss))
 
 
-def measure(command: Sequence[str], interval: float = 0.1) -> dict[str, object]:
+def measure(
+    command: Sequence[str], interval: float = 0.1, *, wait_quiet: bool = False
+) -> dict[str, object]:
     """Run ``command`` and sample the memory of its process tree.
 
     Parameters
@@ -52,14 +66,23 @@ def measure(command: Sequence[str], interval: float = 0.1) -> dict[str, object]:
         The command and its arguments.
     interval : float
         Seconds between two samples.
+    wait_quiet : bool
+        Wait until the machine is quiet first, and record its load.
 
     Returns
     -------
     dict[str, object]
         ``returncode``, ``seconds``, ``peak_bytes`` (sum of the peaks of the
         processes), ``max_rss_sum_bytes``, ``samples``, ``metric``, and the
-        peak of each process in ``processes``.
+        peak of each process in ``processes``; with ``wait_quiet``, ``load``
+        (``before`` and ``during``, from ``LoadWatch.summary``, and the
+        ``other_heavy`` processes seen while it ran).
     """
+    watch = LoadWatch(own=own_processes())
+    before = wait_until_quiet(watch) if wait_quiet else None
+    if wait_quiet:
+        watch.start()
+    next_load = time.perf_counter() + SAMPLE_SECONDS
     start = time.perf_counter()
     child = subprocess.Popen(list(command))
     root = psutil.Process(child.pid)
@@ -84,7 +107,22 @@ def measure(command: Sequence[str], interval: float = 0.1) -> dict[str, object]:
             rss_sum += info.rss
         max_rss_sum = max(max_rss_sum, rss_sum)
         samples += 1
+        if wait_quiet and time.perf_counter() >= next_load:
+            watch.own.update(process.pid for process in processes)
+            watch.sample()
+            watch.other_heavy()
+            next_load += SAMPLE_SECONDS
         time.sleep(interval)
+    watch.stop()
+    load = (
+        {
+            "before": before.summary(),
+            "during": watch.summary(),
+            "other_heavy": sorted(watch.heavy.values()),
+        }
+        if before is not None
+        else None
+    )
     return {
         "command": list(command),
         "returncode": child.returncode,
@@ -97,6 +135,7 @@ def measure(command: Sequence[str], interval: float = 0.1) -> dict[str, object]:
             {"pid": pid, "name": names[pid], "peak_bytes": peak}
             for pid, peak in peaks.items()
         ],
+        "load": load,
     }
 
 
@@ -116,12 +155,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, help="JSON file to write the result to")
     parser.add_argument("--interval", type=float, default=0.1)
+    parser.add_argument(
+        "--wait-quiet",
+        action="store_true",
+        help="wait until the machine is quiet first, and record its load",
+    )
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("give the command to measure after --")
-    record = measure(command, args.interval)
+    record = measure(command, args.interval, wait_quiet=args.wait_quiet)
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(record, indent=2))

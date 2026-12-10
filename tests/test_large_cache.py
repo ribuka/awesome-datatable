@@ -11,6 +11,7 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+from polars.lazyframe.in_process import InProcessQuery
 
 from awesome_datatable_large import (
     CancelledResponse,
@@ -20,10 +21,21 @@ from awesome_datatable_large import (
     ViewFilters,
     ViewSort,
 )
-from awesome_datatable_large.reader import COPY_SUFFIX, LargeTableReader
+from awesome_datatable_large import reader as reader_module
+from awesome_datatable_large.reader import (
+    COPY_SUFFIX,
+    COPY_WAIT_THREADS,
+    LargeTableReader,
+)
 
 SORT = View(sort=ViewSort("a", descending=True))
 FILTER = View(filters=ViewFilters(ranges={"a": ("3", None)}))
+# Tests of the copy made in the background in batches, with waits for the
+# reads: with fewer polars threads it is written without them.
+takes_batches = pytest.mark.skipif(
+    pl.thread_pool_size() < COPY_WAIT_THREADS,
+    reason="the background copy takes no batches with this few polars threads",
+)
 
 
 @pytest.fixture
@@ -611,6 +623,221 @@ def test_an_older_copy_of_another_reader_that_ends_last_leaves_the_newer_copy(
     for reader in (older_reader, newer_reader):
         assert _read(reader, SORT, seq=2).row_numbers == [4, 0, 2, 5, 3, 1, 6]
     assert _copies(cache_dir) == [newer]
+
+
+class _HeldReader(LargeTableReader):
+    """A reader whose read of ``HELD_SEQ`` waits in ``_read`` until it is let go."""
+
+    HELD_SEQ = 99
+
+    def __init__(
+        self, source: list[Path] | pl.LazyFrame, *, cache_dir: Path, cache_key: str | None = None
+    ) -> None:
+        super().__init__(source, cache_dir=cache_dir, cache_key=cache_key)
+        self.holding = threading.Event()
+        self.let_go = threading.Event()
+
+    def _read(self, request: ReadRequest, *rest: object) -> ReadResponse | None:
+        if request.seq == self.HELD_SEQ:
+            self.holding.set()
+            assert self.let_go.wait(10.0)
+        return super()._read(request, *rest)
+
+
+def _start_new_copy_while_a_read_runs(
+    files: list[Path], cache_dir: Path
+) -> tuple[_HeldReader, threading.Thread]:
+    """Make the copy, change the files, and hold a read; a sorted read starts the new copy."""
+    reader = _HeldReader(files, cache_dir=cache_dir)
+    _wait_for(lambda: reader.copy_path().exists())
+    _touch(files[1], [2, 6, 3, 0])
+    held, _ = _start(reader, seq=_HeldReader.HELD_SEQ, view=View())
+    assert reader.holding.wait(10.0)
+    assert _read(reader, SORT).row_numbers == [4, 0, 2, 5, 3, 1, 6]
+    return reader, held
+
+
+@takes_batches
+def test_the_background_copy_waits_while_reads_run(
+    files: list[Path], cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy goes on only once no read has run for ``COPY_RESUME_DELAY`` seconds."""
+    monkeypatch.setattr(reader_module, "COPY_RESUME_DELAY", 0.5)
+    reader, held = _start_new_copy_while_a_read_runs(files, cache_dir)
+
+    time.sleep(1.0)
+    assert not reader.copy_path().exists()
+    reader.let_go.set()
+    held.join(timeout=10.0)
+    ended = time.perf_counter()
+
+    _wait_for(lambda: reader.copy_path().exists())
+    assert time.perf_counter() - ended >= 0.5
+    assert _copies(cache_dir) == [reader.copy_path()]
+    assert _read(reader, SORT, seq=2).row_numbers == [4, 0, 2, 5, 3, 1, 6]
+    reader.close()
+
+
+class _CountingReader(_HeldReader):
+    """A held reader that counts the batches its background copy starts reading, slowly."""
+
+    def __init__(
+        self, source: list[Path] | pl.LazyFrame, *, cache_dir: Path, cache_key: str | None = None
+    ) -> None:
+        self.batches_read = 0
+        super().__init__(source, cache_dir=cache_dir, cache_key=cache_key)
+
+    def _read_copy_batch(self, lazy: pl.LazyFrame, start: int) -> InProcessQuery:
+        self.batches_read += 1
+        time.sleep(0.05)
+        return super()._read_copy_batch(lazy, start)
+
+
+@takes_batches
+@pytest.mark.parametrize("kind", ["files", "lazy"])
+def test_the_background_copy_reads_no_batch_ahead_while_a_read_runs(
+    kind: str, tmp_path: Path, cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that starts while the copy is made lets at most the batch being read go on.
+
+    For a lazy frame, the rows it computes are counted too: polars computes
+    none ahead while the read runs.
+    """
+    monkeypatch.setattr(reader_module, "COPY_BATCH", 2)
+    computed: list[int] = []
+
+    def count(column: pl.Series) -> pl.Series:
+        computed.append(len(column))
+        return column
+
+    if kind == "files":
+        path = tmp_path / "rows.parquet"
+        pl.DataFrame({"a": list(range(61))}).write_parquet(path)
+        reader = _CountingReader([path], cache_dir=cache_dir)
+    else:
+        lazy = pl.LazyFrame({"a": list(range(61))}).select(
+            pl.col("a").map_batches(count, return_dtype=pl.Int64)
+        )
+        reader = _CountingReader(lazy, cache_dir=cache_dir, cache_key="counted")
+    _wait_for(lambda: reader.batches_read >= 3)
+
+    held, _ = _start(reader, seq=_HeldReader.HELD_SEQ, view=View())
+    assert reader.holding.wait(10.0)
+    started, computed_before = reader.batches_read, len(computed)
+    time.sleep(1.0)
+
+    assert reader.batches_read <= started + 1
+    assert len(computed) <= computed_before + 1
+    assert not reader.copy_path().exists()
+    reader.let_go.set()
+    held.join(timeout=10.0)
+    _wait_for(lambda: reader.copy_path().exists())
+    assert pl.read_parquet(reader.copy_path())["a"].to_list() == list(range(61))
+    reader.close()
+
+
+@takes_batches
+def test_close_stops_a_background_copy_of_files_between_batches(
+    tmp_path: Path, cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``close`` while batches of files are read stops the copy and leaves no file of it."""
+    monkeypatch.setattr(reader_module, "COPY_BATCH", 2)
+    path = tmp_path / "rows.parquet"
+    pl.DataFrame({"a": list(range(61))}).write_parquet(path)
+    reader = _CountingReader([path], cache_dir=cache_dir)
+    _wait_for(lambda: reader.batches_read >= 3)
+
+    started = time.perf_counter()
+    reader.close()
+
+    assert time.perf_counter() - started < 5.0
+    assert not reader.copy_path().exists()
+    assert not list(cache_dir.glob("*.tmp"))
+    assert _read(reader, SORT).row_numbers[:3] == [60, 59, 58]
+
+
+@takes_batches
+def test_close_stops_a_background_copy_that_waits_for_reads(
+    files: list[Path], cache_dir: Path
+) -> None:
+    """``close`` returns at once while the copy waits for a read, leaving no file of it."""
+    reader, held = _start_new_copy_while_a_read_runs(files, cache_dir)
+
+    started = time.perf_counter()
+    reader.close()
+
+    assert time.perf_counter() - started < 5.0
+    assert not reader.copy_path().exists()
+    assert not list(cache_dir.glob("*.tmp"))
+    reader.let_go.set()
+    held.join(timeout=10.0)
+
+
+class _GatedReader(LargeTableReader):
+    """A reader whose background copy waits at its first batch until ``gate`` is set."""
+
+    def __init__(self, source: list[Path], *, cache_dir: Path, gate: threading.Event) -> None:
+        self.gate = gate
+        self.at_gate = threading.Event()
+        super().__init__(source, cache_dir=cache_dir)
+
+    def _read_copy_batch(self, lazy: pl.LazyFrame, start: int) -> InProcessQuery:
+        self.at_gate.set()
+        assert self.gate.wait(10.0)
+        return super()._read_copy_batch(lazy, start)
+
+
+@takes_batches
+def test_reads_go_on_while_more_readers_than_polars_threads_make_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copies made in the background of many readers leave polars threads to the reads.
+
+    Each copy waits on a polars thread while it is made, so the copies are
+    made one at a time: a sorted read goes on while the others wait. With
+    fewer than ``COPY_WAIT_THREADS`` polars threads the copy takes no
+    batches (the next test).
+    """
+    monkeypatch.setattr(reader_module, "COPY_BATCH", 2)
+    path = tmp_path / "rows.parquet"
+    pl.DataFrame({"a": list(range(61))}).write_parquet(path)
+    gate = threading.Event()
+    readers = []
+    for index in range(pl.thread_pool_size() + 2):
+        directory = tmp_path / f"cache-{index}"
+        directory.mkdir()
+        readers.append(_GatedReader([path], cache_dir=directory, gate=gate))
+    _wait_for(lambda: any(reader.at_gate.is_set() for reader in readers))
+    time.sleep(0.5)
+
+    read, result = _start(readers[-1], seq=1, view=SORT)
+    read.join(timeout=10.0)
+    gate.set()
+
+    assert not read.is_alive()
+    response = result()[0]
+    assert isinstance(response, ReadResponse)
+    assert response.row_numbers[:3] == [60, 59, 58]
+    for reader in readers:
+        _wait_for(lambda reader=reader: reader.copy_path().exists())
+        reader.close()
+
+
+def test_with_one_polars_thread_the_copy_is_made_while_a_read_runs(
+    files: list[Path], cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With fewer than ``COPY_WAIT_THREADS`` polars threads the copy does not wait for reads.
+
+    Its wait would hold the only thread that reads its batches.
+    """
+    monkeypatch.setattr(pl, "thread_pool_size", lambda: 1)
+    reader, held = _start_new_copy_while_a_read_runs(files, cache_dir)
+
+    _wait_for(lambda: reader.copy_path().exists())
+    reader.let_go.set()
+    held.join(timeout=10.0)
+    assert _read(reader, SORT, seq=2).row_numbers == [4, 0, 2, 5, 3, 1, 6]
+    reader.close()
 
 
 def test_a_copy_made_in_the_background_is_made_again_when_it_is_removed(

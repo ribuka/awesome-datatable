@@ -64,10 +64,14 @@ class Runs:
         The result file of each run.
     peaks : list[int]
         Peak memory of the process tree of each run.
+    loads : list[dict[str, object] or None]
+        Load of the machine before and during each run (``process_tree
+        --wait-quiet``), or ``None`` for a run measured without it.
     """
 
     records: list[dict[str, object]]
     peaks: list[int]
+    loads: list[dict[str, object] | None]
 
     def values(self, key: str) -> list[float]:
         """Return a number of each run.
@@ -246,15 +250,17 @@ def _runs(results: Path, plan: str, mode: str) -> Runs:
     FileNotFoundError
         If a result or memory file is missing.
     """
-    records, peaks = [], []
+    records, peaks, loads = [], [], []
     for seed in SEEDS:
         reads_path, memory_path = result_paths(results, plan, mode, seed)
         for path in (reads_path, memory_path):
             if not path.exists():
                 raise FileNotFoundError(f"no result file: {path}")
         records.append(json.loads(reads_path.read_text()))
-        peaks.append(json.loads(memory_path.read_text())["peak_bytes"])
-    return Runs(records, peaks)
+        memory = json.loads(memory_path.read_text())
+        peaks.append(memory["peak_bytes"])
+        loads.append(memory.get("load"))
+    return Runs(records, peaks, loads)
 
 
 def load(results: Path) -> dict[str, Plan]:

@@ -42,6 +42,13 @@ those of the reader before #57). Each mode is one run:
   reader is made, with ``prebuild_copy=False`` (nothing in the background)
   or ``True`` (while the copy is made in the background), recording
   ``pending_before`` and ``pending`` as ``building``.
+- In ``building`` and ``unsorted-building``, the reader then waits until its
+  copy exists, and records when the last read ended and when the copy was
+  made (Issue #73: the copy waits while reads run).
+- ``prebuild`` (the reader, Issue #73): makes the reader with
+  ``prebuild_copy=True`` and a new, empty cache directory, reads nothing,
+  and times how long it takes until the copy made in the background exists
+  (``build_seconds``, as ``build``).
 """
 
 import argparse
@@ -75,7 +82,7 @@ READER = "reader"
 ALL_PLANS = (*PLANS, READER)
 """Plans a run can measure."""
 
-MODES = ("build", "read", "building", "unsorted", "unsorted-building")
+MODES = ("build", "read", "building", "unsorted", "unsorted-building", "prebuild")
 """Modes of a run."""
 
 UNSORTED_MODES = ("unsorted", "unsorted-building")
@@ -254,6 +261,37 @@ def build(plan: str, path: Path, cache_parent: Path) -> dict[str, object]:
     }
 
 
+def prebuild(path: Path, cache_parent: Path) -> dict[str, object]:
+    """Time how long the reader takes to make its copy in the background, with no read.
+
+    Parameters
+    ----------
+    path : Path
+        The Parquet file of the table.
+    cache_parent : Path
+        Directory under which the new, empty cache directory is made.
+
+    Returns
+    -------
+    dict[str, object]
+        ``build_seconds`` (from making the reader until the copy exists),
+        ``files``, and ``disk_bytes``, as ``build``.
+    """
+    cache_parent.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(dir=cache_parent))
+    try:
+        start = time.perf_counter()
+        reader = make_reader(READER, path, directory, prebuild=True)
+        while pending(reader):
+            time.sleep(WAIT_INTERVAL)
+        seconds = time.perf_counter() - start
+        reader.close()
+        files = cache_bytes(directory)
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+    return {"build_seconds": seconds, "files": files, "disk_bytes": sum(files.values())}
+
+
 def read(
     plan: str, mode: str, seed: int, path: Path, cache_parent: Path
 ) -> dict[str, object]:
@@ -277,7 +315,11 @@ def read(
     -------
     dict[str, object]
         ``prepare_seconds``, ``files``, ``disk_bytes``, the rows of the
-        state, each read, p50, p95, and max.
+        state, each read, p50, p95, and max. For the reader in
+        ``building`` and ``unsorted-building``, also ``reads_end_seconds``
+        and ``copy_seconds``: the seconds from making the reader until the
+        last read ended and until the copy exists (it waits for the copy
+        after the reads).
     """
     cache_parent.mkdir(parents=True, exist_ok=True)
     if mode == "read":
@@ -286,7 +328,10 @@ def read(
     else:
         directory = Path(tempfile.mkdtemp(dir=cache_parent))
     unsorted = mode in UNSORTED_MODES
+    building = mode in ("building", "unsorted-building")
+    copy: dict[str, float] = {}
     try:
+        made = time.perf_counter()
         reader = make_reader(
             plan, path, directory, prebuild=mode in ("building", "unsorted-building")
         )
@@ -326,6 +371,11 @@ def read(
             reads.append(record)
         if mode == "building":
             wait_for_copies(reader)
+        if building and plan == READER:
+            copy["reads_end_seconds"] = time.perf_counter() - made
+            while pending(reader):
+                time.sleep(WAIT_INTERVAL)
+            copy["copy_seconds"] = time.perf_counter() - made
     finally:
         if mode != "read":
             reader.close()
@@ -341,6 +391,7 @@ def read(
         "p95": p95(times),
         "max": max(times),
         "reads": reads,
+        **copy,
     }
 
 
@@ -371,11 +422,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.mode == "building" and args.plan not in ("E", READER):
         parser.error("--mode building is for plan E and the reader")
-    if args.mode in UNSORTED_MODES and args.plan != READER:
+    if args.mode in (*UNSORTED_MODES, "prebuild") and args.plan != READER:
         parser.error(f"--mode {args.mode} is for the reader")
     path = args.file if args.file is not None else data_path("tall")
     if args.mode == "build":
         record = build(args.plan, path, args.cache_parent)
+    elif args.mode == "prebuild":
+        record = prebuild(path, args.cache_parent)
     else:
         record = read(args.plan, args.mode, args.seed, path, args.cache_parent)
     record = {
@@ -389,7 +442,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(record, indent=2))
-    if args.mode == "build":
+    if args.mode in ("build", "prebuild"):
         summary = (
             f"build {record['build_seconds']:.1f} s, "
             f"disk {record['disk_bytes'] / 2**30:.2f} GiB"
