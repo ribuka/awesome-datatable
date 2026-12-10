@@ -68,8 +68,8 @@ EXPRESSION_RESULT = "__expression__"
 # Rows between two row numbers of a view that are still read as one slice of
 # the table (docs/spec.md, "並べ替えた順の読み出し（2-6）").
 SLICE_GAP = 1024
-# Rows of a row group of the copy of the table that sorted views read their
-# rows from (docs/spec.md, "並べ替えた順の写し（#57）").
+# Rows of a row group of the copy of the table that sorted and filtered views
+# read their rows from (docs/spec.md, "並べ替えた順の写し（#57）").
 COPY_ROW_GROUP = 16_384
 # Last part of the name of a copy of the table, after its two hashes.
 COPY_SUFFIX = ".copy.parquet"
@@ -501,13 +501,15 @@ class LargeTableReader:
         the text is not allowed. The reader never evaluates the text itself.
         ``None`` rejects every view with an expression filter.
     prebuild_copy : bool
-        When to make the copy of the table that sorted views read their
-        rows from (``copy_path``): ``True`` (the default) starts making it
-        in a background thread here, and sorted reads read the table itself
-        until it is made (the making waits while reads run, and goes on
-        ``COPY_RESUME_DELAY`` seconds after the last one ends); ``False``
-        makes it in the first sorted read, which ``cancel`` stops as the
-        making of a cache.
+        When to make the copy of the table that sorted and filtered views
+        read their rows from (``copy_path``): ``True`` (the default) starts
+        making it in a background thread here, and sorted reads read the
+        table itself until it is made (the making waits while reads run,
+        and goes on ``COPY_RESUME_DELAY`` seconds after the last one ends);
+        ``False`` makes it in the first sorted read, which ``cancel`` stops
+        as the making of a cache. A filter with no sort never makes the
+        copy: it reads the copy once it exists, and the table itself until
+        then.
 
     Raises
     ------
@@ -593,6 +595,9 @@ class LargeTableReader:
         # its threads.
         self._prebuild_copy = prebuild_copy
         self._copies_tried: set[str] = set()
+        # The scan of the copy last read, by the name, size, and
+        # modification time of its file (``_scan_copy``).
+        self._copy_scan: tuple[tuple[str, int, int], pl.LazyFrame] | None = None
         self._background = _Running()
         self._background_threads: list[threading.Thread] = []
         # The reads running and when the last one ended, which the making of
@@ -842,11 +847,13 @@ class LargeTableReader:
     def copy_path(self) -> Path:
         """Return the file that holds, or will hold, the copy of the table.
 
-        Sorted views read their rows from this copy: every column of the
-        table in the table's order, written again with row groups of
-        ``COPY_ROW_GROUP`` rows (zstd), so that reading one row decodes a
-        small row group (docs/spec.md, "並べ替えた順の写し（#57）"). One copy
-        serves every view of the table.
+        Sorted and filtered views read their rows from this copy: every
+        column of the table in the table's order, written again with row
+        groups of ``COPY_ROW_GROUP`` rows (zstd), so that reading one row
+        decodes a small row group (docs/spec.md, "並べ替えた順の写し（#57）",
+        "フィルタだけの写しの読み出し（#75）"). One copy serves every view of
+        the table; only sorted reads make it, a filter alone reads it once
+        it exists.
 
         Returns
         -------
@@ -885,8 +892,9 @@ class LargeTableReader:
         Returns once polars has stopped and the temporary file is removed (a
         copy made already is kept). Reads go on after ``close``; a sorted
         read whose copy is missing then reads the table itself, or makes the
-        copy when the reader was made with ``prebuild_copy=False``. Calling
-        it again does nothing.
+        copy when the reader was made with ``prebuild_copy=False``, and a
+        filtered read with no sort reads the table itself. Calling it again
+        does nothing.
         """
         with self._lock:
             self._background.cancelled.set()
@@ -1104,18 +1112,53 @@ class LargeTableReader:
         Returns
         -------
         pl.LazyFrame or None
-            The copy of the table (``_copy_for_read``) for a sorted view
-            when it has one, the table itself otherwise, or ``None`` when
-            the read was cancelled while it made the copy or waited for it.
+            The copy of the table (``_copy_for_read``) when the read can
+            have it, the table itself otherwise, or ``None`` when the read
+            was cancelled while it made the copy or waited for it. A view
+            with no sort (a filter alone) reads the copy only when it exists,
+            and never starts or makes it (docs/spec.md, "フィルタだけの写しの
+            読み出し（#75）").
         """
-        if view.sort is None:
-            return self._lazy_rows
-        copy = self._copy_for_read(running)
+        copy = self._copy_for_read(running, make=view.sort is not None)
         if copy is False:
             return None
         if copy is None:
             return self._lazy_rows
-        return pl.scan_parquet(copy, parallel="none")
+        return self._scan_copy(copy)
+
+    def _scan_copy(self, path: Path) -> pl.LazyFrame:
+        """Return the scan of the copy of the table, made once per version of the file.
+
+        The copy has many row groups (one per ``COPY_ROW_GROUP`` rows), so
+        its footer is large (about 30MB on 100 million rows by 60 columns),
+        and a new scan reads it again at every read. A scan kept here reads
+        it once (docs/spec.md, "フィルタだけの写しの読み出し（#75）").
+
+        Parameters
+        ----------
+        path : Path
+            The copy (``copy_path``), which existed a moment ago.
+
+        Returns
+        -------
+        pl.LazyFrame
+            ``pl.scan_parquet(path, parallel="none")``, kept for the name,
+            size, and modification time of the file; the table itself when
+            the file is gone.
+        """
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            # Removed by a copy of a newer version of the files.
+            return self._lazy_rows
+        key = (path.name, stat.st_size, stat.st_mtime_ns)
+        with self._lock:
+            if self._copy_scan is not None and self._copy_scan[0] == key:
+                return self._copy_scan[1]
+        scan = pl.scan_parquet(path, parallel="none")
+        with self._lock:
+            self._copy_scan = (key, scan)
+        return scan
 
     def _view_row_numbers(
         self, numbers: pl.LazyFrame, rows: tuple[int, int], running: _Running
@@ -1237,22 +1280,29 @@ class LargeTableReader:
             .drop(row)
         )
 
-    def _copy_for_read(self, running: _Running) -> Path | Literal[False] | None:
-        """Return the copy of the table for a sorted read, if it can have it.
+    def _copy_for_read(
+        self, running: _Running, *, make: bool
+    ) -> Path | Literal[False] | None:
+        """Return the copy of the table for a read, if it can have it.
 
         Parameters
         ----------
         running : _Running
             The read, by which ``cancel`` stops the making of the copy.
+        make : bool
+            Whether the read may start or make the copy when it is missing
+            (a sorted read); ``False`` only uses the copy that exists (a
+            filter alone).
 
         Returns
         -------
         Path or False or None
             The copy when it is made (made here first with
-            ``prebuild_copy=False``); ``None`` when the read uses the table
-            itself (the copy is being made in the background, or could not
-            be made); ``False`` when the read was cancelled while it made
-            the copy or waited for it.
+            ``prebuild_copy=False`` and ``make``); ``None`` when the read
+            uses the table itself (the copy is missing and ``make`` is
+            ``False``, is being made in the background, or could not be
+            made); ``False`` when the read was cancelled while it made the
+            copy or waited for it.
         """
         try:
             path = self.copy_path()
@@ -1260,6 +1310,8 @@ class LargeTableReader:
             return None
         if path.exists():
             return path
+        if not make:
+            return None
         if self._prebuild_copy:
             # The files may have changed since the reader was made: make the
             # copy of their new version.
@@ -1527,7 +1579,7 @@ class LargeTableReader:
         ``cancel`` of a read does not
         stop it; ``close`` does, and the temporary file is removed once
         polars has stopped. A copy that fails is not tried again, and
-        sorted reads go on reading the table itself.
+        sorted and filtered reads go on reading the table itself.
         """
         while not _BACKGROUND_COPY.acquire(timeout=POLL_INTERVAL):
             if self._background.cancelled.is_set():

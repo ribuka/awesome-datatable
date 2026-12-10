@@ -777,13 +777,15 @@ expression_reader = LargeTableReader(
   filter into a polars expression; without it, every expression filter is
   rejected. See [Expression filter](#expression-filter).
 - `prebuild_copy` (optional, `True` by default) says when the reader makes
-  the copy of the table that sorted reads read their rows from (see
+  the copy of the table that sorted and filtered reads read their rows
+  from (see
   [Sort and filter caches](#sort-and-filter-caches)): `True` starts it in a
   background thread when the reader is made, and sorted reads read the
   table itself until it is ready; the background copy waits while reads
   run, so it is ready about 34 seconds (on 100 million rows by 60 columns)
   after reads stop. `False` makes it in the first sorted read (which then
-  takes about 30 seconds on that table, and which `cancel` stops).
+  takes about 30 seconds on that table, and which `cancel` stops). A filter
+  without a sort never makes the copy: it reads the copy once it exists.
 - `reader.close()` stops the copy being made in the background and returns
   once polars has stopped and its temporary file is removed. Call it when
   the application ends (for example in its shutdown handler); reads still
@@ -1023,8 +1025,8 @@ the row numbers of the view, in its order, written once under `cache_dir`
 as a Parquet file of one column (`UInt32`, or `UInt64` for a table of
 2**32 rows or more), and read by range. The rows are then read by their
 numbers (rows less than 1,024 apart as one slice, every slice at the same
-time): from the table itself for a filter without a sort, and from the copy
-of the table for a sort.
+time) from the copy of the table, or from the table itself while there is
+no copy.
 
 - The file is `<cache_dir>/<SHA-256 in hex>.parquet`, the hash of
   `{"format": 1, "source": ..., "sort": ..., "filters": ...}` as JSON with
@@ -1045,7 +1047,7 @@ of the table for a sort.
   A sort of 100 million rows takes seconds (see `docs/spec.md`); work that
   does not stop is the application's to kill, as for any read.
 
-The copy of the table, for sorted reads:
+The copy of the table, for sorted and filtered reads:
 
 - Rows of a sort are scattered over the table, and each one read from the
   input's large row groups decodes a whole page of every column. The copy
@@ -1055,6 +1057,18 @@ The copy of the table, for sorted reads:
   takes about 0.27 seconds instead of about 1.2 at the 95th percentile (see
   `docs/spec.md`, "並べ替えた順の写し（#57）" and
   "写しを作っている間の読み出し（#73）").
+- A filter without a sort reads the copy too once it exists, but never
+  makes it or starts it. A filter that keeps few rows scatters them over
+  the table as a sort does: on that table, a read of 100 rows by 50 columns
+  of a filter keeping 0.1% of the rows takes about 0.08 seconds from the
+  copy instead of about 0.39 from the table, and one keeping 0.01% about
+  0.14 instead of 0.74, at the 95th percentile. Filters keeping more rows
+  are faster from the copy too (see `docs/spec.md`,
+  "フィルタだけの写しの読み出し（#75）").
+- The reader keeps one scan of the copy for as long as the file stays the
+  same (name, size, and modification time): the copy has a row group per
+  16,384 rows, so its footer is large (about 30MB on that table), and a new
+  scan at every read would read it again each time.
 - There is one copy per table (every sort of the table uses it), at
   `<cache_dir>/<source hash>.<version hash>.copy.parquet`: the source hash
   is that of the absolute paths of the files (or the `cache_key` of a
@@ -1086,11 +1100,13 @@ The copy of the table, for sorted reads:
   table about 1.05 seconds at the median and 1.17 at the 95th percentile
   (the limit is 1.2; the table is read from the disk where the operating
   system's file cache does not hold it). Reads with no sort take about
-  0.08 seconds at the 95th percentile. Sorted reads switch to the copy once
-  it is ready. With `prebuild_copy=False` nothing runs in the background,
+  0.08 seconds at the 95th percentile. Filtered reads read the table
+  itself too, as without a copy (about 0.40 and 0.84 seconds for the
+  filters above while the copy is being made). Sorted and filtered reads
+  switch to the copy once it is ready. With `prebuild_copy=False` nothing runs in the background,
   and the first sorted read takes about 30 seconds instead.
 - A copy that cannot be made (for example a type Parquet cannot hold)
-  leaves sorted reads on the table itself.
+  leaves sorted and filtered reads on the table itself.
 
 ### Cancelling
 

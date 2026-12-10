@@ -435,6 +435,44 @@ def test_a_sorted_read_from_the_copy_is_that_of_the_table(
     assert pl.scan_parquet(with_copy.copy_path()).collect().equals(pl.read_parquet(files))
 
 
+@pytest.mark.parametrize(
+    "filters",
+    [
+        ViewFilters(ranges={"c01": ("0.05", None)}, nulls={"c03": "is_not_null"}),
+        ViewFilters(ranges={"c00": (None, "40")}),
+    ],
+    ids=["filters", "few-rows"],
+)
+def test_a_filtered_read_from_the_copy_is_that_of_the_table(
+    files: list[Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filters: ViewFilters
+) -> None:
+    """A filter with no sort reads from the copy, once it exists, what it reads from the table.
+
+    The copy has row groups of 64 rows, so the rows of a range come from many of them.
+    """
+    monkeypatch.setattr(reader_module, "COPY_ROW_GROUP", 64)
+    monkeypatch.setattr(LargeTableReader, "_start_copy", lambda _self: None)
+    directories = [tmp_path / "without", tmp_path / "with"]
+    for directory in directories:
+        directory.mkdir()
+    without = LargeTableReader(files, cache_dir=directories[0])
+    with_copy = LargeTableReader(files, cache_dir=directories[1], prebuild_copy=False)
+    with_copy.read(ReadRequest(seq=0, rows=(0, 1), columns=(0, 1), view=View(sort=ViewSort("c00"))))
+    assert with_copy.copy_path().exists()
+
+    view = View(filters=filters)
+    for seq, rows in enumerate([(0, 100), (450, 600), (650, 1000)], 1):
+        request = ReadRequest(seq=seq, rows=rows, columns=(0, COLUMNS), view=view)
+        expected = without.read(request)
+        response = with_copy.read(request)
+        assert isinstance(expected, ReadResponse)
+        assert isinstance(response, ReadResponse)
+        assert (response.rows, response.total_rows) == (expected.rows, expected.total_rows)
+        assert response.row_numbers == expected.row_numbers
+        assert response.cells == expected.cells
+    assert not without.copy_path().exists()
+
+
 def test_read_raises_what_polars_raises(files: list[Path], cache_dir: Path) -> None:
     """A file that can no longer be read makes the read raise."""
     reader = LargeTableReader(files, cache_dir=cache_dir)
