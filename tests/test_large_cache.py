@@ -22,10 +22,20 @@ from awesome_datatable_large import (
     ViewSort,
 )
 from awesome_datatable_large import reader as reader_module
-from awesome_datatable_large.reader import COPY_SUFFIX, LargeTableReader
+from awesome_datatable_large.reader import (
+    COPY_SUFFIX,
+    COPY_WAIT_THREADS,
+    LargeTableReader,
+)
 
 SORT = View(sort=ViewSort("a", descending=True))
 FILTER = View(filters=ViewFilters(ranges={"a": ("3", None)}))
+# Tests of the copy made in the background in batches, with waits for the
+# reads: with fewer polars threads it is written without them.
+takes_batches = pytest.mark.skipif(
+    pl.thread_pool_size() < COPY_WAIT_THREADS,
+    reason="the background copy takes no batches with this few polars threads",
+)
 
 
 @pytest.fixture
@@ -647,6 +657,7 @@ def _start_new_copy_while_a_read_runs(
     return reader, held
 
 
+@takes_batches
 def test_the_background_copy_waits_while_reads_run(
     files: list[Path], cache_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -682,6 +693,7 @@ class _CountingReader(_HeldReader):
         return super()._read_copy_batch(lazy, start)
 
 
+@takes_batches
 @pytest.mark.parametrize("kind", ["files", "lazy"])
 def test_the_background_copy_reads_no_batch_ahead_while_a_read_runs(
     kind: str, tmp_path: Path, cache_dir: Path, monkeypatch: pytest.MonkeyPatch
@@ -724,6 +736,7 @@ def test_the_background_copy_reads_no_batch_ahead_while_a_read_runs(
     reader.close()
 
 
+@takes_batches
 def test_close_stops_a_background_copy_of_files_between_batches(
     tmp_path: Path, cache_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -743,6 +756,7 @@ def test_close_stops_a_background_copy_of_files_between_batches(
     assert _read(reader, SORT).row_numbers[:3] == [60, 59, 58]
 
 
+@takes_batches
 def test_close_stops_a_background_copy_that_waits_for_reads(
     files: list[Path], cache_dir: Path
 ) -> None:
@@ -773,13 +787,16 @@ class _GatedReader(LargeTableReader):
         return super()._read_copy_batch(lazy, start)
 
 
+@takes_batches
 def test_reads_go_on_while_more_readers_than_polars_threads_make_copies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Copies made in the background of many readers leave polars threads to the reads.
 
     Each copy waits on a polars thread while it is made, so the copies are
-    made one at a time: a sorted read goes on while the others wait.
+    made one at a time: a sorted read goes on while the others wait. With
+    fewer than ``COPY_WAIT_THREADS`` polars threads the copy takes no
+    batches (the next test).
     """
     monkeypatch.setattr(reader_module, "COPY_BATCH", 2)
     path = tmp_path / "rows.parquet"
