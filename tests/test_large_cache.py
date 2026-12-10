@@ -365,12 +365,80 @@ def test_the_copy_is_made_once_under_cache_dir_from_a_temporary_file(
 
 
 def test_a_filter_without_a_sort_makes_no_copy(files: list[Path], cache_dir: Path) -> None:
-    """A filter alone reads the table itself, so it does not make the copy."""
+    """Without the copy, a filter alone reads the table itself and does not make the copy."""
     reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
 
-    assert _read(reader, FILTER).row_numbers == [0, 2, 4, 5]
+    response = _read(reader, FILTER)
 
+    assert (response.row_numbers, response.cells) == ([0, 2, 4, 5], [["5", "4", "6", "3"]])
     assert _copies(cache_dir) == []
+
+
+def test_a_filter_without_a_sort_does_not_start_the_copy(
+    files: list[Path], cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With ``prebuild_copy=True``, a filter alone does not start the copy; a sort does."""
+    started: list[Path] = []
+    monkeypatch.setattr(
+        LargeTableReader, "_start_copy", lambda self: started.append(self.copy_path())
+    )
+    reader = LargeTableReader(files, cache_dir=cache_dir)
+    assert len(started) == 1
+
+    assert _read(reader, FILTER).row_numbers == [0, 2, 4, 5]
+    assert len(started) == 1
+
+    _read(reader, SORT, seq=2)
+    assert len(started) == 2
+    assert _copies(cache_dir) == []
+
+
+def test_a_filter_without_a_sort_reads_the_copy_once_it_exists(
+    files: list[Path], cache_dir: Path
+) -> None:
+    """A filter alone takes the cells from the copy that exists, and does not write it again.
+
+    The copy here holds other values than the table, to tell where the cells come from.
+    """
+    reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    copy = reader.copy_path()
+    pl.DataFrame({"a": [50, 10, 40, 20, 60, 30]}).write_parquet(copy)
+    written = copy.stat().st_mtime_ns
+
+    response = _read(reader, FILTER)
+
+    assert (response.row_numbers, response.cells) == ([0, 2, 4, 5], [["50", "40", "60", "30"]])
+    assert _copies(cache_dir) == [copy]
+    assert copy.stat().st_mtime_ns == written
+
+
+def test_the_scan_of_the_copy_is_made_once_per_version_of_its_file(
+    files: list[Path], cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reads keep the scan of the copy, and scan it again once its file is written again."""
+    scanned: list[Path] = []
+    scan = pl.scan_parquet
+
+    def spy(source: Path, **kwargs: object) -> pl.LazyFrame:
+        if str(source).endswith(COPY_SUFFIX):
+            scanned.append(Path(source))
+        return scan(source, **kwargs)
+
+    reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    copy = reader.copy_path()
+    pl.DataFrame({"a": [50, 10, 40, 20, 60, 30]}).write_parquet(copy)
+    monkeypatch.setattr(pl, "scan_parquet", spy)
+
+    assert _read(reader, FILTER).cells == [["50", "40", "60", "30"]]
+    assert _read(reader, SORT, seq=2).cells == [["60", "50", "40", "30", "20", "10"]]
+    assert scanned == [copy]
+
+    stat = copy.stat()
+    pl.DataFrame({"a": [500, 100, 400, 200, 600, 300]}).write_parquet(copy)
+    os.utime(copy, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+    assert _read(reader, FILTER, seq=3).cells == [["500", "400", "600", "300"]]
+    assert scanned == [copy, copy]
 
 
 def test_a_copy_that_cannot_be_made_leaves_the_read_to_the_table(
