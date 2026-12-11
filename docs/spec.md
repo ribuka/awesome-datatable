@@ -308,6 +308,7 @@ ribuka/ddviz の Viewer が、列の索引の上の「足した列だけ表示�
 - [auto] `tests/e2e/test_large_column_index.py`。時間は Playwright の `page.clock` で止めて進める。理由：クリックとスクロールと強調の時間はブラウザの中でしか確かめられない。CI の E2E のジョブで動く。
   - 横長の表（200 行 × 2,000 列）で、移動（行番号の列の右端と 1px 以内、`scrollTop` が変わらない、1499ms では強調が残り 1500ms で消える）、移動できないとき（`scrollLeft` も `/large/read` の要求も変わらない、カーソルと `title`）、右クリック、後のクリックが勝つこと、検索（`C15 0` で 19 列、Python の `search_terms` と同じ結果）を確かめる。
   - 1 行 × 100,000 列の `LazyFrame`（`tests/e2e/conftest.py` の `large_table("very_wide")`）で、項目が 200 個以下で、一覧の一番下に最後の列が出ることを確かめる。
+    - この表のリーダーは写しを作らない（`copy_mode="never"`。#91）。理由：この表のテストは並べ替えず、100,000 列の写しは作り始めて数秒でコミットが約 24GB になり、並列の E2E のほかのテストとブラウザのメモリを奪うため（「計測の結果」の「100,000 列の表の写しのメモリ（#91）」）。
 - デモ（`tests/e2e/large_demo_app.py`）のページは、表の左に列の索引を置き（`jumpable` の既定のまま）、ハンドルを `window.columnIndex` に置く（デモだけ）。索引の分だけ表が狭くなるので、全列を 1 画面で見る `test_first_read_is_the_view_widened` は画面の幅を 1600px にした（2-5 で縦長の表が 7 列になり、1800px にした）。
 
 ## 列ごとの集計（2-5）
@@ -1295,6 +1296,21 @@ uv run -m benchmarks.large_table.summarize_filter_view_reads   # 下の表と確
 - 残る行が 0.1%・0.01% のフィルタの R0 の p95（3 回の中央値）：写しから 81.2ms・141.4ms ≤ 300ms（`sparse: ... pass`）。
 - 残る行が 1% 以上のフィルタの p95 は悪くならない：0.5・0.1・0.01 の R0・R3 のどれも、写しからの p95 の中央値が、元のデータからの中央値の 1.1 倍以下で、300ms 以下（`not slower: ... pass`。1.1 倍は、回の間のばらつきの分の余裕）。写しが無い間は、#75 より前と同じ読み方。
 - `uv run -m benchmarks.large_table.summarize_filter_view_reads` は 8 つの確かめに `pass` を出し、終了コード 0 で終わる。
+
+### 100,000 列の表の写しのメモリ（#91）
+
+並列の E2E（`-n logical`、12 worker）を繰り返したとき、1 行 × 100,000 列の表のテスト（`test_list_of_100000_columns_draws_only_the_items_in_view`）の worker が `MemoryError` で落ち、ほかの worker の Chrome が `Target crashed` で落ちた。その表のリーダーのプロセスのメモリを、写しの作り方ごとに測った。
+
+- 条件：Windows 11、32GB、Python 3.13、`tmp/` の一時のスクリプトで `very_wide_frame()` の `LargeTableReader` を作り、`info()` の後に 8 秒待って `close()` した。値は `GetProcessMemoryInfo` のコミット（`PagefileUsage`）とその最大。
+
+| `copy_mode` | 8 秒後のコミット | コミットの最大 | 作業セットの最大 |
+|---|---|---|---|
+| `"never"` | 364MB | 366MB | 364MB |
+| `"background"` | 23,848MB | 24,699MB | 963MB |
+
+- `"background"` では、`close()` の後もコミットは 23,848MB のまま減らなかった（そのプロセスが終わるまで残る）。
+- E2E のほかの表は小さい：縦長（1,000,000 行 × 7 列）は 8 秒後 376MB、横長（200 行 × 2,000 列）は 196MB（同じ測り方、`"background"`）。
+- 部品の側の扱い：100,000 列の表の写しが 24GB を確保することは、この Issue では直さない（別の Issue の候補）。E2E では、その表のリーダーを `copy_mode="never"` にした（「列の索引（2-4）」の「検査」）。
 
 ### ゲート①の判定
 

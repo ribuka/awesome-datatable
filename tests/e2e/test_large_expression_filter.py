@@ -14,6 +14,7 @@ from large_demo_app import (
     TALL_ROWS,
 )
 from playwright.sync_api import Locator, Page, Request, expect
+from waiting import wait_for_large_table
 
 pytestmark = pytest.mark.e2e
 
@@ -41,7 +42,7 @@ def _open(page: Page, url: str) -> None:
     """Open the demo page, wide enough for every column, and wait for the table information."""
     page.set_viewport_size({"width": 1800, "height": 720})
     page.goto(url)
-    page.evaluate("() => window.largeTable.ready")
+    wait_for_large_table(page)
 
 
 def _corner(page: Page) -> Locator:

@@ -63,6 +63,13 @@ def _serve(app: Starlette) -> Iterator[str]:
     The listening socket is bound before the server starts, so the port is
     reserved without a race, and its port is one browsers connect to.
 
+    The server runs on a selector event loop, as on Linux. On Windows uvicorn
+    would choose the proactor event loop, whose transport skips detaching
+    from the server when the browser has reset the connection (its
+    ``shutdown`` raises ``ConnectionResetError``); the server's
+    ``wait_closed`` then never returns, and stopping the server would wait
+    ``SHUTDOWN_TIMEOUT_S`` and leave its thread running.
+
     Parameters
     ----------
     app : Starlette
@@ -75,7 +82,7 @@ def _serve(app: Starlette) -> Iterator[str]:
     """
     sock = listening_socket()
     port = sock.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", loop="asyncio:SelectorEventLoop"))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]})
     thread.start()
     try:
@@ -160,7 +167,10 @@ def large_reader(
         The reader of the chosen table, whose expression filters are
         compiled by ``demo_compile_expression``; it makes the copy of its
         table in the background (``copy_mode="background"``), stopped by ``close``
-        after the test.
+        after the test. The reader of ``"very_wide"`` makes no copy
+        (``copy_mode="never"``): its tests do not sort, and making the copy of
+        100,000 columns commits about 24 GB in a few seconds, which runs the
+        other workers' browsers and tests out of memory.
     """
     marker = request.node.get_closest_marker("large_table")
     kind = "tall" if marker is None else marker.args[0]
@@ -184,6 +194,7 @@ def large_reader(
             cache_dir=cache_dir,
             cache_key=kind,
             compile_expression=demo_compile_expression,
+            copy_mode="never" if kind == "very_wide" else "background",
         )
     yield reader
     reader.close()

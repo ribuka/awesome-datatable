@@ -7,7 +7,7 @@ import json
 import pytest
 from large_demo_app import CANCEL_URL, STATS_URL, TALL_KINDS, TALL_ROWS, WIDE_ROWS
 from playwright.sync_api import Locator, Page, Request, Route, expect
-from waiting import wait_for
+from waiting import wait_for, wait_for_large_table
 
 from awesome_datatable.formatting import format_value
 
@@ -34,7 +34,7 @@ def _open(page: Page, url: str, width: int = 1800) -> None:
     """Open the demo page, by default wide enough for every column, and wait for the table information."""
     page.set_viewport_size({"width": width, "height": 720})
     page.goto(url)
-    page.evaluate("() => window.largeTable.ready")
+    wait_for_large_table(page)
 
 
 def _button(page: Page, name: str) -> Locator:

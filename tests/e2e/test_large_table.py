@@ -9,7 +9,7 @@ import re
 import pytest
 from large_demo_app import CANCEL_URL, READ_URL, TALL_ROWS, WIDE_COLUMNS
 from playwright.sync_api import Locator, Page, Request, Route, expect
-from waiting import wait_for
+from waiting import wait_for, wait_for_large_table
 
 pytestmark = pytest.mark.e2e
 
@@ -47,7 +47,7 @@ def _cancel_bodies(page: Page) -> list[dict]:
 def _open(page: Page, url: str) -> None:
     """Open the demo page and wait for the table information."""
     page.goto(url)
-    page.evaluate("() => window.largeTable.ready")
+    wait_for_large_table(page)
 
 
 def _row(page: Page, row: int) -> Locator:

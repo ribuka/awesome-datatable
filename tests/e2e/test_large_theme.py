@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 from large_demo_app import THEME_URL
 from playwright.sync_api import Locator, Page, expect
+from waiting import wait_for_large_table
 
 pytestmark = pytest.mark.e2e
 
@@ -28,7 +29,7 @@ ANCESTOR_OVERRIDE = "body { --dt-header-bg: rgb(0, 100, 0); }"
 def _open(page: Page, url: str) -> None:
     """Open the page of both tables and wait for the large table's first values."""
     page.goto(url + THEME_URL)
-    page.evaluate("() => window.largeTable.ready")
+    wait_for_large_table(page)
     expect(_large_value_cell(page)).to_have_text("0")
 
 
