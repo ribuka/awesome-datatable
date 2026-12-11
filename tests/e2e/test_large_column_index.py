@@ -15,6 +15,7 @@ from large_demo_app import (
     WIDE_COLUMNS,
 )
 from playwright.sync_api import Locator, Page, Request, expect
+from waiting import wait_for_large_table
 
 from awesome_datatable.query import search_terms
 
@@ -27,7 +28,7 @@ WIDE_NAMES = [f"c{column:04d}" for column in range(WIDE_COLUMNS)]
 def _open(page: Page, url: str) -> None:
     """Open the demo page and wait until the column index lists the columns."""
     page.goto(url)
-    page.evaluate("() => window.largeTable.ready")
+    wait_for_large_table(page)
     expect(page.locator(".dt-large-index-count")).to_have_text(re.compile(r"^\d+ of \d+ columns$"))
 
 

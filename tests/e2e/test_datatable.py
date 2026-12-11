@@ -660,6 +660,9 @@ def test_page_move_replacing_a_pending_one_is_asked_once(
 
     number.fill("2")
     number.press("Enter")
+    # Held before the next move: once htmx replaces a request that has not
+    # reached the network yet, the route never sees it.
+    wait_for(page, lambda: len(asked) >= 1)
     number.fill("3")
     number.press("Enter")
     number.press("Tab")

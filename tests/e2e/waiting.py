@@ -1,4 +1,4 @@
-"""Waiting in browser tests for a state that only the test's side can see."""
+"""Waiting in browser tests for a state that Playwright's ``expect`` cannot wait for."""
 
 from __future__ import annotations
 
@@ -28,3 +28,21 @@ def wait_for(page: Page, check: Callable[[], bool], timeout_ms: float = 5000) ->
     while not check():
         assert time.monotonic() < deadline, "the condition did not hold in time"
         page.wait_for_timeout(50)
+
+
+def wait_for_large_table(page: Page) -> None:
+    """Wait until the large table of the page (``window.largeTable``) has its table information.
+
+    The page awaits ``ready`` and returns nothing. Returning the information
+    would send all its columns to the test: for 100,000 columns it is 5 MB
+    as JSON, which Playwright's driver connection reads by joining 32 KiB
+    parts; that took 3.6 seconds and hundreds of megabytes of the test
+    process, enough to run it out of memory while other workers fill the
+    machine.
+
+    Parameters
+    ----------
+    page : Page
+        Page that has mounted the large table.
+    """
+    page.evaluate("async () => { await window.largeTable.ready; }")

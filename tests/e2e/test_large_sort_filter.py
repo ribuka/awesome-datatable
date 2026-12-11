@@ -14,7 +14,7 @@ from large_demo_app import (
     TALL_ROWS,
 )
 from playwright.sync_api import Locator, Page, Request, Route, expect
-from waiting import wait_for
+from waiting import wait_for, wait_for_large_table
 
 from awesome_datatable.formatting import format_value
 
@@ -52,7 +52,7 @@ def _open(page: Page, url: str) -> None:
     """Open the demo page, wide enough for every column, and wait for the table information."""
     page.set_viewport_size({"width": 1800, "height": 720})
     page.goto(url)
-    page.evaluate("() => window.largeTable.ready")
+    wait_for_large_table(page)
 
 
 def _row(page: Page, row: int) -> Locator:
@@ -392,7 +392,7 @@ def test_a_filter_keeping_many_rows_reads_ahead_after_its_first_answer(
     page.set_viewport_size({"width": 600, "height": 720})
     reads = _bodies(page, READ_URL)
     page.goto(large_server_url)
-    page.evaluate("() => window.largeTable.ready")
+    wait_for_large_table(page)
     _show_first_rows(page)
     kept = TALL_ROWS // 2
     assert kept / TALL_ROWS >= FILTER_READ_AHEAD_MIN_FRACTION
