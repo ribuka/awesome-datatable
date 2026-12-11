@@ -7,7 +7,7 @@ after ``uv run -m benchmarks.large_table.generate --data tall``.
 The state is state (a) of ``docs/spec.md``: ``f00`` ascending
 (``View(sort=ViewSort("f00"))``), whose rows are scattered over the whole
 file. The reader is ``LargeTableReader`` itself for the plan ``reader``
-(with ``prebuild_copy=False`` unless the mode says otherwise), and
+(with ``copy_mode="on_sort"`` unless the mode says otherwise), and
 ``sorted_copy.SortedCopyReader`` with the plan given for the prototypes
 (``A``, ``D``, ``E``, ``F``; since the reader reads sorted views from its
 copy, ``A`` is the reader too, and its results in ``docs/spec.md`` are
@@ -26,7 +26,7 @@ those of the reader before #57). Each mode is one run:
   100 rows by 50 columns (R0) at ``read_ranges.positions(seed, <rows of the
   state>, 60)`` and times each read (around the call of ``read``). It reads
   all 200 (no stopping).
-- ``building`` (plan E, and the reader with ``prebuild_copy=True``): as
+- ``building`` (plan E, and the reader with ``copy_mode="background"``): as
   ``read``, but with a new, empty cache directory: after the first read (not
   timed), it reads the 200 ranges at once, while the copies are made (for
   the reader, the copy it started making when it was made). Each read
@@ -39,14 +39,14 @@ those of the reader before #57). Each mode is one run:
 - ``unsorted`` and ``unsorted-building`` (the reader): with a new, empty
   cache directory, reads 200 ranges of R0 with no view at
   ``read_ranges.positions(seed, <rows of the table>, 60)`` at once after the
-  reader is made, with ``prebuild_copy=False`` (nothing in the background)
+  reader is made, with ``copy_mode="on_sort"`` (nothing in the background)
   or ``True`` (while the copy is made in the background), recording
   ``pending_before`` and ``pending`` as ``building``.
 - In ``building`` and ``unsorted-building``, the reader then waits until its
   copy exists, and records when the last read ended and when the copy was
   made (Issue #73: the copy waits while reads run).
 - ``prebuild`` (the reader, Issue #73): makes the reader with
-  ``prebuild_copy=True`` and a new, empty cache directory, reads nothing,
+  ``copy_mode="background"`` and a new, empty cache directory, reads nothing,
   and times how long it takes until the copy made in the background exists
   (``build_seconds``, as ``build``).
 """
@@ -117,7 +117,9 @@ def make_reader(
     directory : Path
         Its cache directory.
     prebuild : bool
-        ``prebuild_copy`` of ``LargeTableReader`` (the plan ``reader``).
+        Whether ``LargeTableReader`` (the plan ``reader``) makes the copy
+        in the background (``copy_mode="background"``) or in the first
+        sorted read (``"on_sort"``).
 
     Returns
     -------
@@ -125,7 +127,9 @@ def make_reader(
         ``LargeTableReader`` for ``reader``, else ``SortedCopyReader``.
     """
     if plan == READER:
-        return LargeTableReader([path], cache_dir=directory, prebuild_copy=prebuild)
+        return LargeTableReader(
+            [path], cache_dir=directory, copy_mode="background" if prebuild else "on_sort"
+        )
     return SortedCopyReader([path], cache_dir=directory, plan=plan)
 
 

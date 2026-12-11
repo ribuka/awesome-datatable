@@ -776,24 +776,35 @@ expression_reader = LargeTableReader(
 - `compile_expression` (optional) turns the text of a view's expression
   filter into a polars expression; without it, every expression filter is
   rejected. See [Expression filter](#expression-filter).
-- `prebuild_copy` (optional, `True` by default) says when the reader makes
-  the copy of the table that sorted and filtered reads read their rows
-  from (see
-  [Sort and filter caches](#sort-and-filter-caches)): `True` starts it in a
-  background thread when the reader is made, and sorted reads read the
-  table itself until it is ready; the background copy waits while reads
-  run, so it is ready about 34 seconds (on 100 million rows by 60 columns)
-  after reads stop. `False` makes it in the first sorted read (which then
-  takes about 30 seconds on that table, and which `cancel` stops). A filter
-  without a sort never makes the copy: it reads the copy once it exists.
+- `copy_mode` (optional, `"background"` by default) says when the reader
+  makes the copy of the table that sorted and filtered reads read their
+  rows from (see
+  [Sort and filter caches](#sort-and-filter-caches)):
+  - `"background"` starts it in a background thread when the reader is
+    made, and sorted reads read the table itself until it is ready; the
+    background copy waits while reads run, so it is ready about 34 seconds
+    (on 100 million rows by 60 columns) after reads stop.
+  - `"on_sort"` makes it in the first sorted read (which then takes about
+    30 seconds on that table, and which `cancel` stops).
+  - `"never"` never makes the copy and never reads one, even a copy of the
+    same version already in `cache_dir` (made by another reader): every
+    read reads the table itself, as before the copy existed, and the
+    reader deletes no copy. Choose it when the application does not want
+    the copy (about the size of the input); the choice is made before
+    anything starts, so no copy appears later.
+
+  With `"background"` or `"on_sort"`, a filter without a sort never makes
+  the copy: it reads the copy once it exists.
 - `reader.close()` stops the copy being made in the background and returns
-  once polars has stopped and its temporary file is removed. Call it when
-  the application ends (for example in its shutdown handler); reads still
-  work afterwards.
+  once polars has stopped and its temporary file is removed (a copy made
+  already is kept). Call it when the application ends (for example in its
+  shutdown handler); reads still work afterwards. With `copy_mode="never"`
+  there is nothing to stop.
 - The schema and the number of rows are read once, when the reader is made.
 - `ValueError`: an empty list of files, a `cache_dir` that is not an
   existing directory, a `LazyFrame` without `cache_key` (or with an empty
-  one), or a list of files with a `cache_key`. `TypeError`: a source that is
+  one), a list of files with a `cache_key`, or a `copy_mode` other than
+  `"background"`, `"on_sort"`, and `"never"`. `TypeError`: a source that is
   neither (such as one path as a string).
 
 `read`, `column_stats`, `cancel`, and `info` may be called at the same time
@@ -1075,7 +1086,7 @@ The copy of the table, for sorted and filtered reads:
   `LazyFrame`), the version hash that of their sizes and modification
   times. It is written to `<name>.<random>.tmp` beside it and renamed when
   whole. Within a reader it is made once: a sorted read that needs it while
-  it is being made waits for it (`prebuild_copy=False`) or reads the table.
+  it is being made waits for it (`copy_mode="on_sort"`) or reads the table.
 - Size: about the size of the input (about 28GiB for 100 million rows by 60
   columns), per table. Making it takes about 30 seconds and 3GiB of memory
   on that table.
@@ -1103,8 +1114,12 @@ The copy of the table, for sorted and filtered reads:
   0.08 seconds at the 95th percentile. Filtered reads read the table
   itself too, as without a copy (about 0.40 and 0.84 seconds for the
   filters above while the copy is being made). Sorted and filtered reads
-  switch to the copy once it is ready. With `prebuild_copy=False` nothing runs in the background,
-  and the first sorted read takes about 30 seconds instead.
+  switch to the copy once it is ready. With `copy_mode="on_sort"` nothing
+  runs in the background, and the first sorted read takes about 30 seconds
+  instead.
+- With `copy_mode="never"` none of this applies: there is no copy, and
+  sorted and filtered reads always read the table itself, as they do above
+  while there is no copy.
 - A copy that cannot be made (for example a type Parquet cannot hold)
   leaves sorted and filtered reads on the table itself.
 

@@ -73,12 +73,12 @@ def reader(
     cache_dir.mkdir()
     if request.param == "lazy":
         return LargeTableReader(
-            table.lazy(), cache_dir=cache_dir, cache_key="view", prebuild_copy=False
+            table.lazy(), cache_dir=cache_dir, cache_key="view", copy_mode="on_sort"
         )
     paths = [tmp_path / "part-0.parquet", tmp_path / "part-1.parquet"]
     table.head(FIRST_FILE_ROWS).write_parquet(paths[0])
     table.tail(table.height - FIRST_FILE_ROWS).write_parquet(paths[1])
-    return LargeTableReader(paths, cache_dir=cache_dir, prebuild_copy=False)
+    return LargeTableReader(paths, cache_dir=cache_dir, copy_mode="on_sort")
 
 
 def _config(table: pl.DataFrame) -> TableConfig:

@@ -44,12 +44,12 @@ from benchmarks.large_table.summarize_sorted_view_reads import (
 from benchmarks.large_table.summarize_view_reads import _ms, _spread
 
 NAMES = {
-    "build": "作成（最初の並べ替えの読み出し、`prebuild_copy=False`）",
+    "build": "作成（最初の並べ替えの読み出し、`copy_mode='on_sort'`）",
     "read": "並べ替え、写しの後",
     "building": "並べ替え、写しを裏で作っている間",
     "unsorted": "並べ替え無し、裏の処理なし",
     "unsorted-building": "並べ替え無し、写しを裏で作っている間",
-    "prebuild": "裏で作る写し（読み出し無し、`prebuild_copy=True`）",
+    "prebuild": "裏で作る写し（読み出し無し、`copy_mode='background'`）",
 }
 """Name of each mode in the table."""
 

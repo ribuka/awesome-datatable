@@ -94,7 +94,7 @@ def cache_dir(tmp_path: Path) -> Path:
 def reader(paths: list[Path], cache_dir: Path) -> LargeTableReader:
     """Return a reader of the files with the test's compile_expression."""
     return LargeTableReader(
-        paths, cache_dir=cache_dir, compile_expression=compile_expression, prebuild_copy=False
+        paths, cache_dir=cache_dir, compile_expression=compile_expression, copy_mode="on_sort"
     )
 
 
@@ -253,7 +253,7 @@ def test_without_compile_expression_an_expression_is_rejected(
     paths: list[Path], cache_dir: Path
 ) -> None:
     """A reader made without the function rejects every expression filter."""
-    reader = LargeTableReader(paths, cache_dir=cache_dir, prebuild_copy=False)
+    reader = LargeTableReader(paths, cache_dir=cache_dir, copy_mode="on_sort")
 
     error = _rejected(reader, "a > 1", "Expression filters are not available")
 
@@ -342,7 +342,7 @@ def test_compile_expression_is_given_the_stripped_text(paths: list[Path], cache_
 
     compile_: Callable[[str], pl.Expr] = remember
     reader = LargeTableReader(
-        paths, cache_dir=cache_dir, compile_expression=compile_, prebuild_copy=False
+        paths, cache_dir=cache_dir, compile_expression=compile_, copy_mode="on_sort"
     )
 
     _read(reader, View(filters=ViewFilters(expression="  a > 1\n")))

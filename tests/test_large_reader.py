@@ -268,7 +268,7 @@ def _start_read(
 def test_cancel_stops_a_running_read_at_once(cache_dir: Path) -> None:
     """A read of 2 seconds cancelled after 0.2 seconds returns within 1 second."""
     reader = LargeTableReader(
-        _slow_frame(2.0), cache_dir=cache_dir, cache_key="slow", prebuild_copy=False
+        _slow_frame(2.0), cache_dir=cache_dir, cache_key="slow", copy_mode="on_sort"
     )
     thread, result = _start_read(reader, seq=7)
     time.sleep(0.2)
@@ -327,7 +327,7 @@ def test_a_cancel_that_meets_the_result_wins(
 def test_a_later_read_of_the_same_seq_replaces_the_earlier(cache_dir: Path) -> None:
     """Cancel stops the later of two reads of one seq; the earlier one ends."""
     reader = LargeTableReader(
-        _slow_frame(1.0), cache_dir=cache_dir, cache_key="slow", prebuild_copy=False
+        _slow_frame(1.0), cache_dir=cache_dir, cache_key="slow", copy_mode="on_sort"
     )
     earlier, earlier_result = _start_read(reader, seq=5)
     time.sleep(0.1)
@@ -365,7 +365,7 @@ def test_a_cancelled_read_survives_dropping_the_reader(cache_dir: Path) -> None:
             pl.col("a").map_batches(sleep, return_dtype=pl.Int64)
         )
         reader = LargeTableReader(
-            lazy, cache_dir={str(cache_dir)!r}, cache_key="slow", prebuild_copy=False
+            lazy, cache_dir={str(cache_dir)!r}, cache_key="slow", copy_mode="on_sort"
         )
         threading.Timer(0.1, reader.cancel, args=(1,)).start()
         print(reader.read(ReadRequest(seq=1, rows=(0, 10), columns=(0, 1))).to_json())
@@ -415,7 +415,7 @@ def test_a_sorted_read_from_the_copy_is_that_of_the_table(
     for directory in directories:
         directory.mkdir()
     without = LargeTableReader(files, cache_dir=directories[0])
-    with_copy = LargeTableReader(files, cache_dir=directories[1], prebuild_copy=False)
+    with_copy = LargeTableReader(files, cache_dir=directories[1], copy_mode="on_sort")
 
     for column in ("c02", "c04", "c01"):
         view = View(sort=ViewSort(column, descending=descending), filters=filters)
@@ -456,7 +456,7 @@ def test_a_filtered_read_from_the_copy_is_that_of_the_table(
     for directory in directories:
         directory.mkdir()
     without = LargeTableReader(files, cache_dir=directories[0])
-    with_copy = LargeTableReader(files, cache_dir=directories[1], prebuild_copy=False)
+    with_copy = LargeTableReader(files, cache_dir=directories[1], copy_mode="on_sort")
     with_copy.read(ReadRequest(seq=0, rows=(0, 1), columns=(0, 1), view=View(sort=ViewSort("c00"))))
     assert with_copy.copy_path().exists()
 
@@ -487,10 +487,10 @@ def test_reader_keeps_the_cache_directory_and_key(
 ) -> None:
     """The reader holds cache_dir and cache_key and, without the copy, writes nothing there."""
     lazy = LargeTableReader(
-        table.lazy(), cache_dir=str(cache_dir), cache_key="key", prebuild_copy=False
+        table.lazy(), cache_dir=str(cache_dir), cache_key="key", copy_mode="on_sort"
     )
     listed = LargeTableReader(
-        [str(path) for path in files], cache_dir=cache_dir, prebuild_copy=False
+        [str(path) for path in files], cache_dir=cache_dir, copy_mode="on_sort"
     )
 
     assert (lazy.cache_dir, lazy.cache_key) == (cache_dir, "key")
