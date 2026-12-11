@@ -83,6 +83,7 @@ def test_read_response_writes_the_json_of_the_spec() -> None:
         columns=(ColumnInfo(name="f00", type="f64", filter="number"),),
         cells=[["0.12", None]],
         row_numbers=[73, 5],
+        copy_state="building",
     )
 
     data = response.to_json()
@@ -95,6 +96,7 @@ def test_read_response_writes_the_json_of_the_spec() -> None:
         "columns": [{"name": "f00", "type": "f64", "filter": "number"}],
         "cells": [["0.12", None]],
         "row_numbers": [73, 5],
+        "copy_state": "building",
     }
     assert json.loads(json.dumps(data)) == data
 

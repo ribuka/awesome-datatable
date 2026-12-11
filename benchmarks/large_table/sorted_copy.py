@@ -221,6 +221,7 @@ class SortedCopyReader(LargeTableReader):
             columns=columns,
             cells=cells,
             row_numbers=row_numbers,
+            copy_state=self.copy_state(),
         )
 
     def _read_plan(
