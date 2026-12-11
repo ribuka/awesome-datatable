@@ -102,7 +102,7 @@ The large table's paths are under `src/awesome_datatable_large/`.
 | `assets.py` | `STATIC_DIR`: the directory of `large_table.js`, `column_index.js`, and `large_table.css`. | Not imported |
 | `static/large_table.js`, `static/large_table.css` | The page of the table: `mountLargeTable` (an ES module) draws the cells in view with virtual scrolling both ways, reads the range in view widened, drops stale responses, and cancels reads no longer needed; opens a column's menu with its summary, asked for once per column; the look of the table, its column menus, and the column index (every class starts with `dt-large`). | Not imported |
 | `static/column_index.js` | The column index: `mountColumnIndex` (an ES module that does not import `large_table.js`) lists every column with a search, drawing only the items in view, and scrolls the table to a column on a click through the table's handle. | Not imported |
-| `messages.py` | The requests and responses and their JSON values: `ReadRequest`, `ReadResponse`, `ColumnInfo`, `TableInfo`, `ColumnStatsRequest`, `ColumnStatsResponse` (with `StatsHistogram`, `StatsBin`, `StatsValue`), `CancelRequest`, `CancelledResponse`. | Not imported |
+| `messages.py` | The requests and responses and their JSON values: `ReadRequest`, `ReadResponse`, `ColumnInfo`, `TableInfo`, `ColumnStatsRequest`, `ColumnStatsResponse` (with `StatsHistogram`, `StatsBin`, `StatsValue`), `CancelRequest`, `CancelledResponse`, and `CopyState` (the state of the copy of the table). | Not imported |
 | `reader.py` | `LargeTableReader`: reads a range of rows by a range of columns of a `LazyFrame` or of Parquet files, counts a column's summary once and keeps it, and cancels a running read or summary. Not re-exported by `__init__.py`. | Imported |
 
 ## Use
@@ -800,6 +800,8 @@ expression_reader = LargeTableReader(
   already is kept). Call it when the application ends (for example in its
   shutdown handler); reads still work afterwards. With `copy_mode="never"`
   there is nothing to stop.
+- `reader.copy_state()` tells whether the copy is ready, being made,
+  waiting, failed, or not there; see [State of the copy](#state-of-the-copy).
 - The schema and the number of rows are read once, when the reader is made.
 - `ValueError`: an empty list of files, a `cache_dir` that is not an
   existing directory, a `LazyFrame` without `cache_key` (or with an empty
@@ -837,7 +839,7 @@ travels: HTTP, a pipe to a child process, and so on.
 - `ReadResponse.to_json()`: `{"seq": 12, "total_rows": 100000000,
   "total_columns": 60, "rows": [1000, 1100], "columns": [{"name": "f00",
   "type": "f64", "filter": "number"}], "cells": [["0.12", null]],
-  "row_numbers": [1000, 1001]}`.
+  "row_numbers": [1000, 1001], "copy_state": "ready"}`.
   - `total_rows` is the rows of the view: those of the table, or those
     the filters keep.
   - `rows` and the columns are the ranges read: the request's, cut at the
@@ -848,6 +850,9 @@ travels: HTTP, a pipe to a child process, and so on.
     value.
   - `row_numbers` is the input position (from 0) of each row read; without
     a sort or filter it is `list(range(*rows))`.
+  - `copy_state` (`ReadResponse.copy_state`) is the state of the copy of
+    the table when the read ended, as `reader.copy_state()` returns it (see
+    [State of the copy](#state-of-the-copy)). The page does not use it.
 - `CancelledResponse.to_json()`: `{"seq": 12, "cancelled": true}`.
 - `ColumnStatsRequest`: `seq` comes from the same sequence as the reads'
   (the page increases it with each request of either kind), and `column`
@@ -1121,7 +1126,69 @@ The copy of the table, for sorted and filtered reads:
   sorted and filtered reads always read the table itself, as they do above
   while there is no copy.
 - A copy that cannot be made (for example a type Parquet cannot hold)
-  leaves sorted and filtered reads on the table itself.
+  leaves sorted and filtered reads on the table itself, and is logged as a
+  warning (see [State of the copy](#state-of-the-copy)).
+
+### State of the copy
+
+Until the copy is ready, sorted and filtered reads are slower; the
+application can tell it and show a note such as "Preparing faster sorting"
+(the component's template and script show nothing).
+
+- `reader.copy_state()` returns the state of the copy of the files'
+  current version, from what that reader knows. It returns at once,
+  without waiting for a read or the copy, and may be called at any time
+  from any thread, also after `close()`.
+- `ReadResponse.copy_state` is the state when its read ended; its JSON has
+  it as `"copy_state"`.
+- The state is a string, one of the five values of `CopyState` (a
+  `typing.Literal` exported by `awesome_datatable_large`):
+
+| State | Meaning |
+| --- | --- |
+| `"ready"` | The copy exists, and sorted and filtered reads read it (made by this reader or by another one). |
+| `"waiting"` | The copy made in the background waits for its turn: a process makes one background copy at a time, and another reader's copy is being made. |
+| `"building"` | This reader writes the copy: in the background (also while it waits for reads to stop), or in a sorted read with `copy_mode="on_sort"`. |
+| `"failed"` | This reader could not make the copy. It does not try again until the files change (a new version), and reads read the table itself. |
+| `"none"` | No copy, and nothing in this reader makes it now. |
+
+- `"none"` is the state with `copy_mode="never"` (always, even when a
+  copy exists), with `copy_mode="on_sort"` before the first sorted read,
+  and after the copy is removed from outside (for example by another
+  process) or the files change, until the next sorted read makes the copy
+  again or starts it in the background. A filter alone does not make the
+  copy, so it leaves `"none"`.
+- `"waiting"` is only the wait for the background copies of other readers
+  of the same process. The state tells what this reader does, and it does
+  not look at other processes: while another process writes the same
+  copy, this reader writes its own too (`"building"`), and the copy is
+  `"ready"` as soon as one of them is renamed to its name.
+- After `close()`: `"ready"` if the copy exists, `"failed"` if it failed,
+  and otherwise `"none"` (a background copy stopped by `close()` is not
+  started again). With `copy_mode="on_sort"`, a sorted read after
+  `close()` still makes the copy (`"building"`, then `"ready"`).
+- A cancelled sorted read that was making the copy (`copy_mode="on_sort"`)
+  leaves `"none"`, not `"failed"`: the next sorted read makes it.
+- When a copy cannot be made, the logger `awesome_datatable_large`
+  (standard `logging`) writes a `WARNING` with the path of the copy and
+  the exception (with its traceback), and reads go on with the table
+  itself. No other change of state is logged.
+
+A note for the page, beside the read route:
+
+```python
+# The note to show while sorted and filtered reads are slow; None once the
+# copy is ready, or when there is none to wait for.
+COPY_NOTES = {
+    "waiting": "Preparing faster sorting (waiting for another table)...",
+    "building": "Preparing faster sorting...",
+    "failed": "Sorting stays slow for this table.",
+}
+
+
+def copy_note() -> str | None:
+    return COPY_NOTES.get(reader.copy_state())
+```
 
 ### Cancelling
 
