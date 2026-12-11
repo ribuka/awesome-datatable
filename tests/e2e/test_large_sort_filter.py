@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
-from collections.abc import Callable
 
 import pytest
 from large_demo_app import (
@@ -16,6 +14,7 @@ from large_demo_app import (
     TALL_ROWS,
 )
 from playwright.sync_api import Locator, Page, Request, Route, expect
+from waiting import wait_for
 
 from awesome_datatable.formatting import format_value
 
@@ -34,14 +33,6 @@ FILTER_READ_AHEAD_MIN_FRACTION = 0.01
 # The kind chosen in the filter, and its rows (``kind-<row % TALL_KINDS>``).
 CHOSEN = 3
 CHOSEN_ROWS = len(range(CHOSEN, TALL_ROWS, TALL_KINDS))
-
-
-def _wait_for(page: Page, check: Callable[[], bool], timeout_ms: float = 5000) -> None:
-    """Wait until a check on the test's side holds, failing after a timeout."""
-    deadline = time.monotonic() + timeout_ms / 1000
-    while not check():
-        assert time.monotonic() < deadline, "the condition did not hold in time"
-        page.wait_for_timeout(50)
 
 
 def _bodies(page: Page, url: str) -> list[dict]:
@@ -232,7 +223,7 @@ def test_a_slow_change_can_be_cancelled(
 
     _open_menu(page, "value").get_by_role("button", name="Sort descending").click()
 
-    _wait_for(page, lambda: len(held_routes) == 1)
+    wait_for(page, lambda: len(held_routes) == 1)
     seq = json.loads(held_routes[0].request.post_data)["seq"]
     status = page.locator(".dt-large-status")
     expect(status).to_contain_text("Sorting…")
@@ -242,7 +233,7 @@ def test_a_slow_change_can_be_cancelled(
 
     status.get_by_role("button", name="Cancel").click()
 
-    _wait_for(page, lambda: {"seq": seq} in cancels)
+    wait_for(page, lambda: {"seq": seq} in cancels)
     expect(status).to_be_hidden()
     _show_first_rows(page)
     expect(_header(page, VALUE)).not_to_have_attribute("aria-sort", "descending")
@@ -355,7 +346,7 @@ def test_a_column_named_like_an_object_property_is_filtered(
     choice.check()
     menu.get_by_role("button", name="Apply").click()
 
-    _wait_for(page, lambda: any("view" in body for body in reads))
+    wait_for(page, lambda: any("view" in body for body in reads))
     view = next(body["view"] for body in reads if "view" in body)
     assert view == {"sort": None, "filters": {"equals": {name: ["v1"]}}}
 
@@ -382,7 +373,7 @@ def _scroll_down(page: Page, reads: list[dict], pixels: int) -> dict:
     """Scroll the table down, wait for the read it sends and its answer, and return the read."""
     count = len(reads)
     page.locator(".dt-large-scroll").evaluate(f"(box) => {{ box.scrollTop += {pixels}; }}")
-    _wait_for(page, lambda: len(reads) > count)
+    wait_for(page, lambda: len(reads) > count)
     expect(page.locator("#table")).not_to_have_attribute("aria-busy", "true")
     return reads[-1]
 

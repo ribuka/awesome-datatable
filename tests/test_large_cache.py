@@ -211,7 +211,7 @@ def _start(
     return thread, lambda: result[0]
 
 
-def _wait_for(condition: Callable[[], bool], seconds: float = 10.0) -> None:
+def _wait_until(condition: Callable[[], bool], seconds: float = 10.0) -> None:
     """Wait until a condition holds, failing after some seconds."""
     deadline = time.perf_counter() + seconds
     while not condition():
@@ -235,7 +235,7 @@ def test_cancel_returns_at_once_and_leaves_no_temporary_file(cache_dir: Path) ->
     response, ended_at = result()
     assert response == CancelledResponse(seq=7)
     assert ended_at - cancelled_at < 1.0
-    _wait_for(lambda: _caches(cache_dir) == [])
+    _wait_until(lambda: _caches(cache_dir) == [])
     time.sleep(2.0)
     assert _caches(cache_dir) == []
 
@@ -514,7 +514,7 @@ def test_the_copy_is_made_in_the_background_by_default(
     reader = LargeTableReader(files, cache_dir=cache_dir)
     before = _read(reader, SORT)
 
-    _wait_for(lambda: reader.copy_path().exists())
+    _wait_until(lambda: reader.copy_path().exists())
     reader.close()
 
     after = _read(reader, SORT, seq=2)
@@ -548,7 +548,7 @@ def test_cancel_of_a_read_does_not_stop_the_background_copy(cache_dir: Path) -> 
     thread.join(timeout=5.0)
 
     assert result()[0] == CancelledResponse(seq=4)
-    _wait_for(lambda: reader.copy_path().exists())
+    _wait_until(lambda: reader.copy_path().exists())
     reader.close()
 
 
@@ -560,7 +560,7 @@ def test_cancel_while_a_sorted_read_makes_the_copy_leaves_no_temporary_file(
         _slow_frame(1.5), cache_dir=cache_dir, cache_key="slow", prebuild_copy=False
     )
     thread, result = _start(reader, seq=5, view=SORT)
-    _wait_for(lambda: reader.cache_path(SORT).exists())
+    _wait_until(lambda: reader.cache_path(SORT).exists())
     time.sleep(0.2)
 
     cancelled_at = time.perf_counter()
@@ -570,7 +570,7 @@ def test_cancel_while_a_sorted_read_makes_the_copy_leaves_no_temporary_file(
     response, ended_at = result()
     assert response == CancelledResponse(seq=5)
     assert ended_at - cancelled_at < 1.0
-    _wait_for(lambda: not list(cache_dir.glob("*.tmp")))
+    _wait_until(lambda: not list(cache_dir.glob("*.tmp")))
     assert _copies(cache_dir) == []
 
 
@@ -599,7 +599,7 @@ def test_a_copy_of_an_older_version_that_ends_last_leaves_the_newer_copy(
 
     monkeypatch.setattr(os, "replace", held)
     first, first_result = _start(reader, seq=1, view=SORT)
-    _wait_for(entered.is_set)
+    _wait_until(entered.is_set)
     _touch(files[1], [2, 6, 3, 0])
     newer = reader.copy_path()
     second, second_result = _start(reader, seq=2, view=SORT)
@@ -623,7 +623,7 @@ def test_close_while_a_background_copy_is_starting_waits_for_it(
 ) -> None:
     """``close`` called while the thread of a new copy starts joins it without an error."""
     reader = LargeTableReader(files, cache_dir=cache_dir)
-    _wait_for(lambda: reader.copy_path().exists())
+    _wait_until(lambda: reader.copy_path().exists())
     start = threading.Thread.start
     starting = threading.Event()
 
@@ -672,7 +672,7 @@ def test_an_older_copy_of_another_reader_that_ends_last_leaves_the_newer_copy(
 
     monkeypatch.setattr(os, "replace", held)
     first, first_result = _start(older_reader, seq=1, view=SORT)
-    _wait_for(entered.is_set)
+    _wait_until(entered.is_set)
     _touch(files[1], [2, 6, 3, 0])
     newer_reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
     newer = newer_reader.copy_path()
@@ -717,7 +717,7 @@ def _start_new_copy_while_a_read_runs(
 ) -> tuple[_HeldReader, threading.Thread]:
     """Make the copy, change the files, and hold a read; a sorted read starts the new copy."""
     reader = _HeldReader(files, cache_dir=cache_dir)
-    _wait_for(lambda: reader.copy_path().exists())
+    _wait_until(lambda: reader.copy_path().exists())
     _touch(files[1], [2, 6, 3, 0])
     held, _ = _start(reader, seq=_HeldReader.HELD_SEQ, view=View())
     assert reader.holding.wait(10.0)
@@ -739,7 +739,7 @@ def test_the_background_copy_waits_while_reads_run(
     held.join(timeout=10.0)
     ended = time.perf_counter()
 
-    _wait_for(lambda: reader.copy_path().exists())
+    _wait_until(lambda: reader.copy_path().exists())
     assert time.perf_counter() - ended >= 0.5
     assert _copies(cache_dir) == [reader.copy_path()]
     assert _read(reader, SORT, seq=2).row_numbers == [4, 0, 2, 5, 3, 1, 6]
@@ -787,7 +787,7 @@ def test_the_background_copy_reads_no_batch_ahead_while_a_read_runs(
             pl.col("a").map_batches(count, return_dtype=pl.Int64)
         )
         reader = _CountingReader(lazy, cache_dir=cache_dir, cache_key="counted")
-    _wait_for(lambda: reader.batches_read >= 3)
+    _wait_until(lambda: reader.batches_read >= 3)
 
     held, _ = _start(reader, seq=_HeldReader.HELD_SEQ, view=View())
     assert reader.holding.wait(10.0)
@@ -799,7 +799,7 @@ def test_the_background_copy_reads_no_batch_ahead_while_a_read_runs(
     assert not reader.copy_path().exists()
     reader.let_go.set()
     held.join(timeout=10.0)
-    _wait_for(lambda: reader.copy_path().exists())
+    _wait_until(lambda: reader.copy_path().exists())
     assert pl.read_parquet(reader.copy_path())["a"].to_list() == list(range(61))
     reader.close()
 
@@ -813,7 +813,7 @@ def test_close_stops_a_background_copy_of_files_between_batches(
     path = tmp_path / "rows.parquet"
     pl.DataFrame({"a": list(range(61))}).write_parquet(path)
     reader = _CountingReader([path], cache_dir=cache_dir)
-    _wait_for(lambda: reader.batches_read >= 3)
+    _wait_until(lambda: reader.batches_read >= 3)
 
     started = time.perf_counter()
     reader.close()
@@ -875,7 +875,7 @@ def test_reads_go_on_while_more_readers_than_polars_threads_make_copies(
         directory = tmp_path / f"cache-{index}"
         directory.mkdir()
         readers.append(_GatedReader([path], cache_dir=directory, gate=gate))
-    _wait_for(lambda: any(reader.at_gate.is_set() for reader in readers))
+    _wait_until(lambda: any(reader.at_gate.is_set() for reader in readers))
     time.sleep(0.5)
 
     read, result = _start(readers[-1], seq=1, view=SORT)
@@ -887,7 +887,7 @@ def test_reads_go_on_while_more_readers_than_polars_threads_make_copies(
     assert isinstance(response, ReadResponse)
     assert response.row_numbers[:3] == [60, 59, 58]
     for reader in readers:
-        _wait_for(lambda reader=reader: reader.copy_path().exists())
+        _wait_until(lambda reader=reader: reader.copy_path().exists())
         reader.close()
 
 
@@ -901,7 +901,7 @@ def test_with_one_polars_thread_the_copy_is_made_while_a_read_runs(
     monkeypatch.setattr(pl, "thread_pool_size", lambda: 1)
     reader, held = _start_new_copy_while_a_read_runs(files, cache_dir)
 
-    _wait_for(lambda: reader.copy_path().exists())
+    _wait_until(lambda: reader.copy_path().exists())
     reader.let_go.set()
     held.join(timeout=10.0)
     assert _read(reader, SORT, seq=2).row_numbers == [4, 0, 2, 5, 3, 1, 6]
@@ -913,10 +913,10 @@ def test_a_copy_made_in_the_background_is_made_again_when_it_is_removed(
 ) -> None:
     """A copy removed from outside (for example by another process) is made again."""
     reader = LargeTableReader(files, cache_dir=cache_dir)
-    _wait_for(lambda: reader.copy_path().exists())
+    _wait_until(lambda: reader.copy_path().exists())
 
     reader.copy_path().unlink()
     assert _read(reader, SORT).row_numbers == [4, 0, 2, 5, 3, 1]
 
-    _wait_for(lambda: reader.copy_path().exists())
+    _wait_until(lambda: reader.copy_path().exists())
     reader.close()

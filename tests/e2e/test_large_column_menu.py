@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import json
-import time
-from collections.abc import Callable
 
 import pytest
 from large_demo_app import CANCEL_URL, STATS_URL, TALL_KINDS, TALL_ROWS, WIDE_ROWS
 from playwright.sync_api import Locator, Page, Request, Route, expect
+from waiting import wait_for
 
 from awesome_datatable.formatting import format_value
 
@@ -16,14 +15,6 @@ pytestmark = pytest.mark.e2e
 
 # Positions of the tall demo table's columns.
 VALUE, NAME, TIME, FLAG, KIND = 1, 2, 3, 4, 6
-
-
-def _wait_for(page: Page, check: Callable[[], bool], timeout_ms: float = 5000) -> None:
-    """Wait until a check on the test's side holds, failing after a timeout."""
-    deadline = time.monotonic() + timeout_ms / 1000
-    while not check():
-        assert time.monotonic() < deadline, "the condition did not hold in time"
-        page.wait_for_timeout(50)
 
 
 def _bodies(page: Page, url: str) -> list[dict]:
@@ -169,18 +160,18 @@ def test_closing_before_the_summary_cancels_it_and_drops_its_late_answer(
     _button(page, "value").click()
 
     expect(menu.locator(".dt-large-stats-loading")).to_have_text("Loading…")
-    _wait_for(page, lambda: len(held_routes) == 1)
+    wait_for(page, lambda: len(held_routes) == 1)
     first = held_routes[0]
     first_seq = json.loads(first.request.post_data)["seq"]
 
     page.keyboard.press("Escape")
 
     expect(menu).to_be_hidden()
-    _wait_for(page, lambda: cancels == [{"seq": first_seq}])
+    wait_for(page, lambda: cancels == [{"seq": first_seq}])
 
     _button(page, "time").click()
 
-    _wait_for(page, lambda: len(held_routes) == 2)
+    wait_for(page, lambda: len(held_routes) == 2)
     second = held_routes[1]
     assert json.loads(second.request.post_data) == {"seq": first_seq + 1, "column": TIME}
     stale = {
@@ -262,7 +253,7 @@ def test_menu_follows_its_column_and_destroy_closes_it(page: Page, large_server_
 
     page.evaluate("() => window.largeTable.scrollToColumn(1)")
 
-    _wait_for(page, lambda: abs((menu.bounding_box() or before)["x"] - (before["x"] - 192)) < 2)
+    wait_for(page, lambda: abs((menu.bounding_box() or before)["x"] - (before["x"] - 192)) < 2)
     moved = menu.bounding_box()
     assert moved is not None
 
