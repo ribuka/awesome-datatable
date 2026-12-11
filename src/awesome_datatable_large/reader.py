@@ -83,6 +83,11 @@ COPY_RESUME_DELAY = 0.5
 # the batches are taken on a polars thread (``_copy_batches``), which waits
 # there, and each batch is read on another one.
 COPY_WAIT_THREADS = 2
+# When a reader makes the copy of the table (``LargeTableReader``'s
+# ``copy_mode``): in the background from the start, in the first sorted read,
+# or never (docs/spec.md, "並べ替えた順の写し（#57）").
+CopyMode = Literal["background", "on_sort", "never"]
+COPY_MODES: tuple[CopyMode, ...] = ("background", "on_sort", "never")
 
 # Held while a copy is made in the background in this process: each one holds
 # a polars thread while it waits, so the copies of several readers would hold
@@ -500,16 +505,18 @@ class LargeTableReader:
         expression, raising ``ValueError`` with a message for the user when
         the text is not allowed. The reader never evaluates the text itself.
         ``None`` rejects every view with an expression filter.
-    prebuild_copy : bool
+    copy_mode : {"background", "on_sort", "never"}
         When to make the copy of the table that sorted and filtered views
-        read their rows from (``copy_path``): ``True`` (the default) starts
-        making it in a background thread here, and sorted reads read the
-        table itself until it is made (the making waits while reads run,
-        and goes on ``COPY_RESUME_DELAY`` seconds after the last one ends);
-        ``False`` makes it in the first sorted read, which ``cancel`` stops
-        as the making of a cache. A filter with no sort never makes the
-        copy: it reads the copy once it exists, and the table itself until
-        then.
+        read their rows from (``copy_path``): ``"background"`` (the default)
+        starts making it in a background thread here, and sorted reads read
+        the table itself until it is made (the making waits while reads
+        run, and goes on ``COPY_RESUME_DELAY`` seconds after the last one
+        ends); ``"on_sort"`` makes it in the first sorted read, which
+        ``cancel`` stops as the making of a cache. With either, a filter
+        with no sort never makes the copy: it reads the copy once it exists,
+        and the table itself until then. ``"never"`` neither makes nor reads
+        a copy, even one of the same version already in ``cache_dir``:
+        every read reads the table itself, and no older copy is removed.
 
     Raises
     ------
@@ -517,8 +524,9 @@ class LargeTableReader:
         If ``source`` is neither a lazy frame nor a sequence of paths.
     ValueError
         If the list of files is empty, ``cache_dir`` is not an existing
-        directory, ``cache_key`` is ``None`` or empty with a lazy frame, or
-        ``cache_key`` is given with a list of files.
+        directory, ``cache_key`` is ``None`` or empty with a lazy frame,
+        ``cache_key`` is given with a list of files, or ``copy_mode`` is
+        not one of ``COPY_MODES``.
 
     Notes
     -----
@@ -534,8 +542,10 @@ class LargeTableReader:
         cache_dir: str | os.PathLike[str],
         cache_key: str | None = None,
         compile_expression: Callable[[str], pl.Expr] | None = None,
-        prebuild_copy: bool = True,
+        copy_mode: CopyMode = "background",
     ) -> None:
+        if copy_mode not in COPY_MODES:
+            raise ValueError(f"copy_mode must be one of {COPY_MODES}, not {copy_mode!r}")
         paths: list[str] | None = None
         if isinstance(source, pl.LazyFrame):
             if not cache_key:
@@ -588,12 +598,12 @@ class LargeTableReader:
         # and the others for the same view wait for it.
         self._cache_locks: dict[str, threading.Lock] = {}
         self._cache_locks_lock = threading.Lock()
-        # The copy of the table: whether it is made in the background, the
+        # The copy of the table: when it is made (``copy_mode``), the
         # names of the copies already tried here (made, being made, or
         # failed, so that a failed one is not made again by every read), the
         # making in the background (its query, which ``close`` stops), and
         # its threads.
-        self._prebuild_copy = prebuild_copy
+        self._copy_mode = copy_mode
         self._copies_tried: set[str] = set()
         # The scan of the copy last read, by the name, size, and
         # modification time of its file (``_scan_copy``).
@@ -605,7 +615,7 @@ class LargeTableReader:
         self._reads = 0
         self._last_read = float("-inf")
         self._reads_changed = threading.Condition(self._lock)
-        if prebuild_copy:
+        if copy_mode == "background":
             self._start_copy()
 
     @property
@@ -892,8 +902,9 @@ class LargeTableReader:
         Returns once polars has stopped and the temporary file is removed (a
         copy made already is kept). Reads go on after ``close``; a sorted
         read whose copy is missing then reads the table itself, or makes the
-        copy when the reader was made with ``prebuild_copy=False``, and a
-        filtered read with no sort reads the table itself. Calling it again
+        copy when the reader was made with ``copy_mode="on_sort"``, and a
+        filtered read with no sort reads the table itself. With
+        ``copy_mode="never"`` there is nothing to stop. Calling it again
         does nothing.
         """
         with self._lock:
@@ -1298,12 +1309,14 @@ class LargeTableReader:
         -------
         Path or False or None
             The copy when it is made (made here first with
-            ``prebuild_copy=False`` and ``make``); ``None`` when the read
-            uses the table itself (the copy is missing and ``make`` is
-            ``False``, is being made in the background, or could not be
-            made); ``False`` when the read was cancelled while it made the
-            copy or waited for it.
+            ``copy_mode="on_sort"`` and ``make``); ``None`` when the read
+            uses the table itself (``copy_mode="never"``, or the copy is
+            missing and ``make`` is ``False``, is being made in the
+            background, or could not be made); ``False`` when the read was
+            cancelled while it made the copy or waited for it.
         """
+        if self._copy_mode == "never":
+            return None
         try:
             path = self.copy_path()
         except OSError:
@@ -1312,7 +1325,7 @@ class LargeTableReader:
             return path
         if not make:
             return None
-        if self._prebuild_copy:
+        if self._copy_mode == "background":
             # The files may have changed since the reader was made: make the
             # copy of their new version.
             self._start_copy()

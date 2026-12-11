@@ -19,14 +19,14 @@ columns left and right added, cut at the edges of the table), and writes the
 time of each read (around the read) to the JSON file. The cache directory is
 removed at the end. The mode says where the rows are read from (Issue #75):
 
-- ``table``: ``LargeTableReader`` with ``prebuild_copy=False`` and no copy,
+- ``table``: ``LargeTableReader`` with ``copy_mode="on_sort"`` and no copy,
   so it reads the rows from the file itself (the reads of #61).
-- ``copy``: ``LargeTableReader`` with ``prebuild_copy=False``, with the copy
+- ``copy``: ``LargeTableReader`` with ``copy_mode="on_sort"``, with the copy
   of the table (``copy_path``) in the cache directory before it is made, so
   it reads the rows from the copy. The copy is made once (not timed) in
   ``<cache parent>/copy`` and linked (``os.link``) into the cache directory
   of each run.
-- ``building``: ``LargeTableReader`` with ``prebuild_copy=True``, so the
+- ``building``: ``LargeTableReader`` with ``copy_mode="background"``, so the
   reads run while the copy is made in the background. Each read records
   whether the copy was missing when it started (``pending_before``) and
   when it ended (``pending``); the p95 of the reads that started while the
@@ -179,11 +179,11 @@ def kept_copy(path: Path, cache_parent: Path) -> Path:
     -------
     Path
         The copy (``copy_path`` of a reader of the file), made by a reader
-        with ``prebuild_copy=True`` (not timed).
+        with ``copy_mode="background"`` (not timed).
     """
     directory = cache_parent / COPY_DIRECTORY
     directory.mkdir(parents=True, exist_ok=True)
-    reader = LargeTableReader([path], cache_dir=directory, prebuild_copy=True)
+    reader = LargeTableReader([path], cache_dir=directory, copy_mode="background")
     try:
         while not reader.copy_path().exists():
             time.sleep(WAIT_INTERVAL)
@@ -423,7 +423,11 @@ def run(
         else:
             if copy is not None:
                 os.link(copy, directory / copy.name)
-            reader = LargeTableReader([path], cache_dir=directory, prebuild_copy=building)
+            reader = LargeTableReader(
+                [path],
+                cache_dir=directory,
+                copy_mode="background" if building else "on_sort",
+            )
             if copy is not None:
                 assert reader.copy_path() == directory / copy.name
             info = reader.info()

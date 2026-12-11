@@ -77,7 +77,7 @@ def test_the_cache_is_one_parquet_of_row_numbers_under_cache_dir(
     files: list[Path], cache_dir: Path, tmp_path: Path
 ) -> None:
     """Only ``<sha256>.parquet`` (and the copy of the table) appear, under cache_dir."""
-    reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
     before = sorted(path for path in tmp_path.rglob("*") if path.is_file())
 
     response = _read(reader, SORT)
@@ -99,7 +99,7 @@ def test_the_cache_is_one_parquet_of_row_numbers_under_cache_dir(
 
 def test_a_filter_caches_the_rows_it_keeps_in_order(files: list[Path], cache_dir: Path) -> None:
     """A filter's cache holds the row numbers it keeps, ascending."""
-    reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
 
     assert _read(reader, FILTER).row_numbers == [0, 2, 4, 5]
     assert pl.read_parquet(reader.cache_path(FILTER)).to_series().to_list() == [0, 2, 4, 5]
@@ -109,13 +109,13 @@ def test_the_same_view_uses_its_cache_without_writing_it_again(
     files: list[Path], cache_dir: Path
 ) -> None:
     """A second read of the same view, even by another reader, keeps the file as it is."""
-    _read(LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False), SORT)
+    _read(LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort"), SORT)
     (cache,) = _caches(cache_dir)
     written = cache.stat().st_mtime_ns
     time.sleep(0.05)
 
-    _read(LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False), SORT, seq=2)
-    _read(LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False), SORT, seq=3)
+    _read(LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort"), SORT, seq=2)
+    _read(LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort"), SORT, seq=3)
 
     assert _caches(cache_dir) == [cache]
     assert cache.stat().st_mtime_ns == written
@@ -123,7 +123,7 @@ def test_the_same_view_uses_its_cache_without_writing_it_again(
 
 def test_another_view_has_another_cache(files: list[Path], cache_dir: Path) -> None:
     """Each sort and filter has its own file; blank filter entries do not count."""
-    reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
 
     _read(reader, SORT)
     _read(reader, View(sort=ViewSort("a")))
@@ -138,7 +138,7 @@ def test_another_view_has_another_cache(files: list[Path], cache_dir: Path) -> N
 
 def test_a_change_of_a_file_makes_another_cache(files: list[Path], cache_dir: Path) -> None:
     """A new modification time, or a new size, of a file of the table is another key."""
-    reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
     first = reader.cache_path(SORT)
     _read(reader, SORT)
 
@@ -150,7 +150,7 @@ def test_a_change_of_a_file_makes_another_cache(files: list[Path], cache_dir: Pa
     resized = reader.cache_path(SORT)
 
     assert len({first, touched, resized}) == 3
-    new = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    new = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
     assert _read(new, SORT).row_numbers == [4, 0, 2, 5, 3, 1, 6]
     assert sorted(_caches(cache_dir)) == sorted([first, resized])
 
@@ -158,8 +158,8 @@ def test_a_change_of_a_file_makes_another_cache(files: list[Path], cache_dir: Pa
 def test_a_lazy_frame_has_its_cache_by_its_key(cache_dir: Path) -> None:
     """The key of a lazy frame names its caches: another key is another file."""
     lazy = pl.LazyFrame({"a": [5, 1, 4, 2, 6, 3]})
-    first = LargeTableReader(lazy, cache_dir=cache_dir, cache_key="one", prebuild_copy=False)
-    second = LargeTableReader(lazy, cache_dir=cache_dir, cache_key="two", prebuild_copy=False)
+    first = LargeTableReader(lazy, cache_dir=cache_dir, cache_key="one", copy_mode="on_sort")
+    second = LargeTableReader(lazy, cache_dir=cache_dir, cache_key="two", copy_mode="on_sort")
 
     assert _read(first, SORT).row_numbers == [4, 0, 2, 5, 3, 1]
     assert _read(second, SORT).row_numbers == [4, 0, 2, 5, 3, 1]
@@ -171,7 +171,7 @@ def test_a_lazy_frame_has_its_cache_by_its_key(cache_dir: Path) -> None:
 def test_the_row_number_column_avoids_the_names_of_the_columns(cache_dir: Path) -> None:
     """Columns named like the row numbers are sorted and read as any other."""
     lazy = pl.LazyFrame({"__row__": [3, 1, 2], "___row__": ["c", "a", "b"]})
-    reader = LargeTableReader(lazy, cache_dir=cache_dir, cache_key="rows", prebuild_copy=False)
+    reader = LargeTableReader(lazy, cache_dir=cache_dir, cache_key="rows", copy_mode="on_sort")
     view = View(
         sort=ViewSort("__row__"), filters=ViewFilters(text={"___row__": "a"})
     )
@@ -222,7 +222,7 @@ def _wait_until(condition: Callable[[], bool], seconds: float = 10.0) -> None:
 def test_cancel_returns_at_once_and_leaves_no_temporary_file(cache_dir: Path) -> None:
     """A cache of 2 seconds cancelled after 0.3 seconds returns at once, then leaves nothing."""
     reader = LargeTableReader(
-        _slow_frame(2.0), cache_dir=cache_dir, cache_key="slow", prebuild_copy=False
+        _slow_frame(2.0), cache_dir=cache_dir, cache_key="slow", copy_mode="on_sort"
     )
     thread, result = _start(reader, seq=7, view=SORT)
     time.sleep(0.3)
@@ -252,7 +252,7 @@ def test_two_requests_for_one_view_make_its_cache_once(cache_dir: Path) -> None:
     lazy = pl.LazyFrame({"a": [5, 1, 4, 2, 6, 3]}).select(
         pl.col("a").map_batches(counted, return_dtype=pl.Int64)
     )
-    reader = LargeTableReader(lazy, cache_dir=cache_dir, cache_key="once", prebuild_copy=False)
+    reader = LargeTableReader(lazy, cache_dir=cache_dir, cache_key="once", copy_mode="on_sort")
     calls.clear()
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -268,7 +268,7 @@ def test_two_requests_for_one_view_make_its_cache_once(cache_dir: Path) -> None:
 def test_a_request_waiting_for_another_can_be_cancelled(cache_dir: Path) -> None:
     """A read that waits for the cache another read makes stops waiting when cancelled."""
     reader = LargeTableReader(
-        _slow_frame(1.5), cache_dir=cache_dir, cache_key="wait", prebuild_copy=False
+        _slow_frame(1.5), cache_dir=cache_dir, cache_key="wait", copy_mode="on_sort"
     )
     maker, made = _start(reader, seq=1, view=SORT)
     time.sleep(0.3)
@@ -292,7 +292,7 @@ def test_a_failed_rename_leaves_no_temporary_file(
     files: list[Path], cache_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """When the written cache cannot be renamed, the error is raised and its file removed."""
-    reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
 
     def refuse(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
         raise PermissionError(f"cannot rename {source} to {target}")
@@ -319,7 +319,7 @@ def test_a_failed_making_leaves_no_temporary_file(cache_dir: Path) -> None:
     lazy = pl.LazyFrame({"a": [5, 1, 4]}).select(
         pl.col("a").map_batches(fail, return_dtype=pl.Int64)
     )
-    reader = LargeTableReader(lazy, cache_dir=cache_dir, cache_key="broken", prebuild_copy=False)
+    reader = LargeTableReader(lazy, cache_dir=cache_dir, cache_key="broken", copy_mode="on_sort")
     broken.set()
 
     with pytest.raises(Exception, match="broken column"):
@@ -340,7 +340,7 @@ def test_the_copy_is_made_once_under_cache_dir_from_a_temporary_file(
         replace(source, target)
 
     monkeypatch.setattr(os, "replace", spy)
-    reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
 
     assert _read(reader, SORT).row_numbers == [4, 0, 2, 5, 3, 1]
 
@@ -357,7 +357,7 @@ def test_the_copy_is_made_once_under_cache_dir_from_a_temporary_file(
     written = copy.stat().st_mtime_ns
     time.sleep(0.05)
 
-    _read(LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False), SORT, seq=2)
+    _read(LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort"), SORT, seq=2)
     _read(LargeTableReader(files, cache_dir=cache_dir), SORT, seq=3)
 
     assert _copies(cache_dir) == [copy]
@@ -366,7 +366,7 @@ def test_the_copy_is_made_once_under_cache_dir_from_a_temporary_file(
 
 def test_a_filter_without_a_sort_makes_no_copy(files: list[Path], cache_dir: Path) -> None:
     """Without the copy, a filter alone reads the table itself and does not make the copy."""
-    reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
 
     response = _read(reader, FILTER)
 
@@ -377,7 +377,7 @@ def test_a_filter_without_a_sort_makes_no_copy(files: list[Path], cache_dir: Pat
 def test_a_filter_without_a_sort_does_not_start_the_copy(
     files: list[Path], cache_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With ``prebuild_copy=True``, a filter alone does not start the copy; a sort does."""
+    """With ``copy_mode="background"``, a filter alone does not start the copy; a sort does."""
     started: list[Path] = []
     monkeypatch.setattr(
         LargeTableReader, "_start_copy", lambda self: started.append(self.copy_path())
@@ -400,7 +400,7 @@ def test_a_filter_without_a_sort_reads_the_copy_once_it_exists(
 
     The copy here holds other values than the table, to tell where the cells come from.
     """
-    reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
     copy = reader.copy_path()
     pl.DataFrame({"a": [50, 10, 40, 20, 60, 30]}).write_parquet(copy)
     written = copy.stat().st_mtime_ns
@@ -410,6 +410,59 @@ def test_a_filter_without_a_sort_reads_the_copy_once_it_exists(
     assert (response.row_numbers, response.cells) == ([0, 2, 4, 5], [["50", "40", "60", "30"]])
     assert _copies(cache_dir) == [copy]
     assert copy.stat().st_mtime_ns == written
+
+
+def test_copy_mode_never_makes_no_copy(files: list[Path], cache_dir: Path) -> None:
+    """With ``copy_mode="never"``, no read writes the copy or its temporary file.
+
+    The reads start 50ms after the reader is made, when a copy made in the
+    background would have been written (Issue #90).
+    """
+    reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="never")
+    time.sleep(0.05)
+
+    for seq in range(1, 6):
+        assert _read(reader, SORT, seq=2 * seq).cells == [["6", "5", "4", "3", "2", "1"]]
+        assert _read(reader, FILTER, seq=2 * seq + 1).row_numbers == [0, 2, 4, 5]
+    reader.close()
+
+    assert _copies(cache_dir) == []
+    assert not list(cache_dir.glob(f"*{COPY_SUFFIX.removesuffix('.parquet')}*"))
+
+
+def test_copy_mode_never_reads_the_table_even_with_a_copy(
+    files: list[Path], cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With ``copy_mode="never"``, sorted and filtered reads skip a copy of the same version.
+
+    The copy here holds other values than the table, to tell where the cells
+    come from; a copy of an older version is not removed either.
+    """
+    reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="never")
+    copy = reader.copy_path()
+    pl.DataFrame({"a": [50, 10, 40, 20, 60, 30]}).write_parquet(copy)
+    older = copy.with_name(f"{copy.name.split('.')[0]}.{'0' * 64}{COPY_SUFFIX}")
+    pl.DataFrame({"a": [0]}).write_parquet(older)
+    scanned: list[Path] = []
+    scan = pl.scan_parquet
+
+    def spy(source: Path, **kwargs: object) -> pl.LazyFrame:
+        if str(source).endswith(COPY_SUFFIX):
+            scanned.append(Path(source))
+        return scan(source, **kwargs)
+
+    monkeypatch.setattr(pl, "scan_parquet", spy)
+
+    assert _read(reader, FILTER).cells == [["5", "4", "6", "3"]]
+    assert _read(reader, SORT, seq=2).cells == [["6", "5", "4", "3", "2", "1"]]
+    assert scanned == []
+    assert _copies(cache_dir) == sorted([copy, older])
+
+
+def test_an_unknown_copy_mode_is_rejected(files: list[Path], cache_dir: Path) -> None:
+    """A ``copy_mode`` other than those of ``COPY_MODES`` raises ``ValueError``."""
+    with pytest.raises(ValueError, match="copy_mode must be one of"):
+        LargeTableReader(files, cache_dir=cache_dir, copy_mode="always")  # type: ignore[arg-type]
 
 
 def test_the_scan_of_the_copy_is_made_once_per_version_of_its_file(
@@ -424,7 +477,7 @@ def test_the_scan_of_the_copy_is_made_once_per_version_of_its_file(
             scanned.append(Path(source))
         return scan(source, **kwargs)
 
-    reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
     copy = reader.copy_path()
     pl.DataFrame({"a": [50, 10, 40, 20, 60, 30]}).write_parquet(copy)
     monkeypatch.setattr(pl, "scan_parquet", spy)
@@ -455,7 +508,7 @@ def test_a_copy_that_cannot_be_made_leaves_the_read_to_the_table(
         replace(source, target)
 
     monkeypatch.setattr(os, "replace", refuse_copies)
-    reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
 
     assert _read(reader, SORT).row_numbers == [4, 0, 2, 5, 3, 1]
     assert _read(reader, SORT, seq=2).cells == [["6", "5", "4", "3", "2", "1"]]
@@ -469,12 +522,12 @@ def test_a_new_copy_removes_the_copies_of_older_versions_only(
     files: list[Path], cache_dir: Path, tmp_path: Path
 ) -> None:
     """A copy of the changed files removes the older copy of the same files, nothing else."""
-    reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
     _read(reader, SORT)
     older = reader.copy_path()
     other_files = [tmp_path / "data" / "other.parquet"]
     pl.DataFrame({"a": [9, 8]}).write_parquet(other_files[0])
-    other = LargeTableReader(other_files, cache_dir=cache_dir, prebuild_copy=False)
+    other = LargeTableReader(other_files, cache_dir=cache_dir, copy_mode="on_sort")
     _read(other, SORT)
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -484,7 +537,7 @@ def test_a_new_copy_removes_the_copies_of_older_versions_only(
     stat = files[1].stat()
     pl.DataFrame({"a": [2, 6, 3, 0]}).write_parquet(files[1])
     os.utime(files[1], ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
-    new = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    new = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
     assert _read(new, SORT).row_numbers == [4, 0, 2, 5, 3, 1, 6]
 
     newer = new.copy_path()
@@ -498,8 +551,8 @@ def test_a_new_copy_removes_the_copies_of_older_versions_only(
 def test_the_copies_of_lazy_frames_with_other_keys_are_kept(cache_dir: Path) -> None:
     """Another key is other data, not a newer version: both copies stay."""
     lazy = pl.LazyFrame({"a": [5, 1, 4, 2, 6, 3]})
-    first = LargeTableReader(lazy, cache_dir=cache_dir, cache_key="one", prebuild_copy=False)
-    second = LargeTableReader(lazy, cache_dir=cache_dir, cache_key="two", prebuild_copy=False)
+    first = LargeTableReader(lazy, cache_dir=cache_dir, cache_key="one", copy_mode="on_sort")
+    second = LargeTableReader(lazy, cache_dir=cache_dir, cache_key="two", copy_mode="on_sort")
 
     _read(first, SORT)
     _read(second, SORT)
@@ -555,9 +608,9 @@ def test_cancel_of_a_read_does_not_stop_the_background_copy(cache_dir: Path) -> 
 def test_cancel_while_a_sorted_read_makes_the_copy_leaves_no_temporary_file(
     cache_dir: Path,
 ) -> None:
-    """With ``prebuild_copy=False``, cancel stops the making of the copy as that of a cache."""
+    """With ``copy_mode="on_sort"``, cancel stops the making of the copy as that of a cache."""
     reader = LargeTableReader(
-        _slow_frame(1.5), cache_dir=cache_dir, cache_key="slow", prebuild_copy=False
+        _slow_frame(1.5), cache_dir=cache_dir, cache_key="slow", copy_mode="on_sort"
     )
     thread, result = _start(reader, seq=5, view=SORT)
     _wait_until(lambda: reader.cache_path(SORT).exists())
@@ -585,7 +638,7 @@ def test_a_copy_of_an_older_version_that_ends_last_leaves_the_newer_copy(
     files: list[Path], cache_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The older copy renamed while the newer one is made never removes the newer one."""
-    reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
     older = reader.copy_path()
     replace = os.replace
     entered = threading.Event()
@@ -658,7 +711,7 @@ def test_an_older_copy_of_another_reader_that_ends_last_leaves_the_newer_copy(
     files: list[Path], cache_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two readers of the same files: the older copy, renamed last, never removes the newer."""
-    older_reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    older_reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
     older = older_reader.copy_path()
     replace = os.replace
     entered = threading.Event()
@@ -674,7 +727,7 @@ def test_an_older_copy_of_another_reader_that_ends_last_leaves_the_newer_copy(
     first, first_result = _start(older_reader, seq=1, view=SORT)
     _wait_until(entered.is_set)
     _touch(files[1], [2, 6, 3, 0])
-    newer_reader = LargeTableReader(files, cache_dir=cache_dir, prebuild_copy=False)
+    newer_reader = LargeTableReader(files, cache_dir=cache_dir, copy_mode="on_sort")
     newer = newer_reader.copy_path()
     second, second_result = _start(newer_reader, seq=1, view=SORT)
     time.sleep(0.5)

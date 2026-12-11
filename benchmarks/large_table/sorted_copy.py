@@ -7,7 +7,7 @@ makes it (decision A of ``docs/spec.md``).
 
 - ``"A"``: the reader as it is. It was row numbers and M3 on the input when
   the plans were measured; since #57 the reader reads sorted views from its
-  copy (plan F), so ``"A"`` is that reader now (``prebuild_copy=False``).
+  copy (plan F), so ``"A"`` is that reader now (``copy_mode="on_sort"``).
 - ``"D"``: a copy of every column of the input in the view's order, one
   Parquet file per view, made when the cache of the row numbers is made (in
   the same read). A read is a slice of the copy, as a range of the input.
@@ -153,7 +153,7 @@ class SortedCopyReader(LargeTableReader):
     ) -> None:
         if plan not in PLANS:
             raise ValueError(f"plan must be one of {PLANS}, not {plan!r}")
-        super().__init__(source, cache_dir=cache_dir, prebuild_copy=False)
+        super().__init__(source, cache_dir=cache_dir, copy_mode="on_sort")
         self.plan = plan
         self._pool = ThreadPoolExecutor(GATHER_PARTS, thread_name_prefix="sorted-copy-gather")
         self._copy_lock = threading.Lock()

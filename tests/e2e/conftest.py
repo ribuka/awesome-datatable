@@ -159,7 +159,7 @@ def large_reader(
     LargeTableReader
         The reader of the chosen table, whose expression filters are
         compiled by ``demo_compile_expression``; it makes the copy of its
-        table in the background (``prebuild_copy``), stopped by ``close``
+        table in the background (``copy_mode="background"``), stopped by ``close``
         after the test.
     """
     marker = request.node.get_closest_marker("large_table")
