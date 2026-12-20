@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from large_demo_app import CANCEL_URL, STATS_URL, TALL_KINDS, TALL_ROWS, WIDE_ROWS
@@ -268,3 +269,192 @@ def test_menu_follows_its_column_and_destroy_closes_it(page: Page, large_server_
     page.evaluate("() => window.largeTable.destroy()")
 
     expect(page.locator(".dt-large-menu")).to_have_count(0)
+
+
+# Narrows the column name in the menu so that a short name is cut, as a very
+# long name is in a menu as wide as it can be.
+NARROW_NAME = ".dt-large-menu-name { max-width: 3ch; }"
+# The least room between the column menu and the window's edge (MENU_MARGIN_PX
+# of large_table.js).
+MENU_MARGIN_PX = 8
+
+
+def _name(page: Page) -> Locator:
+    """Return the column name in the column menu."""
+    return _menu(page).locator(".dt-large-menu-name")
+
+
+def _lines(name: Locator) -> int:
+    """Count the lines that the text of the menu's column name is laid out on."""
+    return name.evaluate(
+        """(node) => {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+        }"""
+    )
+
+
+def _height(name: Locator) -> float:
+    """Return the height of the menu's column name."""
+    box = name.bounding_box()
+    assert box is not None
+    return box["height"]
+
+
+def _shows_all(name: Locator) -> bool:
+    """Return whether the whole text of the menu's column name is in its box."""
+    return name.evaluate("(node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight")
+
+
+def _expect_one_line(name: Locator) -> None:
+    """Check that the menu's column name is cut on one line, as a button that shows it whole."""
+    expect(name).to_have_attribute("aria-expanded", "false")
+    assert _lines(name) == 1
+    assert not _shows_all(name)
+
+
+def _open_cut_name(page: Page, large_server_url: str, height: int = 720) -> Locator:
+    """Open the value column's menu with its name cut, and return the name."""
+    _open(page, large_server_url)
+    page.set_viewport_size({"width": 1800, "height": height})
+    page.add_style_tag(content=NARROW_NAME)
+    _button(page, "value").click()
+    expect(_menu(page).locator(".dt-large-stats-rows")).to_have_text(f"{TALL_ROWS} rows")
+    return _name(page)
+
+
+def test_a_cut_column_name_is_one_line_and_a_click_shows_it_whole(page: Page, large_server_url: str) -> None:
+    """A cut name is one line beside its type, a button titled with the name; a click shows it all, another folds it."""
+    name = _open_cut_name(page, large_server_url)
+    type_ = _menu(page).locator(".dt-large-menu-title .dt-large-type")
+
+    expect(name).to_have_attribute("role", "button")
+    expect(name).to_have_attribute("tabindex", "0")
+    expect(name).to_have_attribute("title", "value")
+    expect(name).to_have_css("cursor", "pointer")
+    _expect_one_line(name)
+    expect(type_).to_be_visible()
+    expect(type_).to_have_text("f64")
+    assert type_.evaluate("(node) => node.scrollWidth <= node.clientWidth")
+    expect(_menu(page).locator(".dt-large-menu-title")).to_have_text("value f64")
+    folded = _height(name)
+
+    name.click()
+
+    expect(name).to_have_attribute("aria-expanded", "true")
+    assert _lines(name) > 1
+    assert _height(name) > folded
+    assert _shows_all(name)
+    expect(name).to_have_attribute("role", "button")
+    expect(name).to_have_attribute("title", "value")
+
+    name.click()
+
+    _expect_one_line(name)
+    assert _height(name) == folded
+
+
+def test_the_menu_stays_in_the_window_as_the_name_shows_whole(page: Page, large_server_url: str) -> None:
+    """A menu that just fits below its button is placed again inside the window when its name grows."""
+    name = _open_cut_name(page, large_server_url)
+    menu = _menu(page)
+    box = menu.bounding_box()
+    assert box is not None
+    # The window leaves 4 pixels below the menu besides its margin.
+    height = int(box["y"] + box["height"]) + MENU_MARGIN_PX + 4
+    page.set_viewport_size({"width": 1800, "height": height})
+    wait_for(page, lambda: page.evaluate("() => window.innerHeight") == height)
+    assert menu.bounding_box() == box
+
+    name.click()
+
+    expect(name).to_have_attribute("aria-expanded", "true")
+    grown = menu.bounding_box()
+    assert grown is not None
+    assert grown["height"] > box["height"] + 4
+    assert grown["y"] + grown["height"] <= height - MENU_MARGIN_PX + 0.5
+
+
+def test_keys_toggle_a_cut_column_name_and_space_does_not_scroll(page: Page, large_server_url: str) -> None:
+    """Enter and Space on the focused name show it whole and fold it; Space leaves the menu where it is scrolled."""
+    name = _open_cut_name(page, large_server_url, height=240)
+    menu = _menu(page)
+    assert menu.evaluate("(node) => node.scrollHeight > node.clientHeight")
+    name.focus()
+
+    page.keyboard.press("Enter")
+    expect(name).to_have_attribute("aria-expanded", "true")
+    page.keyboard.press("Enter")
+    _expect_one_line(name)
+    page.keyboard.press("Space")
+    expect(name).to_have_attribute("aria-expanded", "true")
+    assert _shows_all(name)
+    page.keyboard.press("Space")
+    _expect_one_line(name)
+
+    assert menu.evaluate("(node) => node.scrollTop") == 0
+    expect(name).to_be_focused()
+
+
+def test_a_click_ending_a_selection_keeps_the_name_whole(page: Page, large_server_url: str) -> None:
+    """Selecting the whole name with the mouse, to copy it, does not fold it; nor does a click on the selected name."""
+    name = _open_cut_name(page, large_server_url)
+    name.click()
+    expect(name).to_have_attribute("aria-expanded", "true")
+    box = name.bounding_box()
+    assert box is not None
+
+    page.mouse.move(box["x"] + 1, box["y"] + 2)
+    page.mouse.down()
+    page.mouse.move(box["x"] + box["width"] - 1, box["y"] + box["height"] - 2, steps=5)
+    page.mouse.up()
+
+    assert page.evaluate("() => document.getSelection().toString()") != ""
+    expect(name).to_have_attribute("aria-expanded", "true")
+
+    name.evaluate("(node) => document.getSelection().selectAllChildren(node)")
+    name.dispatch_event("click")
+
+    expect(name).to_have_attribute("aria-expanded", "true")
+
+
+def test_the_whole_name_stays_while_the_menu_is_drawn_again_and_folds_as_it_opens(
+    page: Page, large_server_url: str
+) -> None:
+    """Apply and Clear filter keep the whole name; the menu opened again shows it on one line."""
+    name = _open_cut_name(page, large_server_url)
+    menu = _menu(page)
+    name.click()
+    expect(name).to_have_attribute("aria-expanded", "true")
+
+    menu.get_by_role("textbox", name="Minimum of value").fill("10")
+    menu.get_by_role("button", name="Apply").click()
+    expect(page.locator(".dt-large-corner")).to_have_text(f"{TALL_ROWS - 40} of {TALL_ROWS} rows")
+    expect(name).to_have_attribute("aria-expanded", "true")
+
+    menu.get_by_role("button", name="Clear filter").click()
+
+    expect(page.locator(".dt-large-corner")).to_have_text(f"{TALL_ROWS} rows")
+    expect(name).to_have_attribute("aria-expanded", "true")
+    assert _shows_all(name)
+
+    page.keyboard.press("Escape")
+    expect(menu).to_be_hidden()
+    _button(page, "value").click()
+
+    _expect_one_line(name)
+
+
+def test_a_name_that_fits_is_plain_text(page: Page, large_server_url: str) -> None:
+    """A name on one line without being cut has no button role, focus, state, or title, and a click does nothing."""
+    _open(page, large_server_url)
+    _button(page, "value").click()
+    name = _name(page)
+    expect(name).to_have_text("value")
+    assert _shows_all(name)
+
+    name.click()
+
+    for attribute in ("role", "tabindex", "aria-expanded", "title"):
+        expect(name).not_to_have_attribute(attribute, re.compile(".*"))

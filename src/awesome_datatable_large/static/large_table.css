@@ -444,13 +444,35 @@
   border-top: none;
 }
 
+/*
+ * The column's name on one line, cut with an ellipsis, and its type kept
+ * whole on its right. A cut name is a button (set by the script) that shows
+ * the whole name wrapped; it is not a <button>, so its text can be selected.
+ */
 .dt-large-menu-title {
-  display: block;
-  overflow-wrap: anywhere;
+  flex-direction: row;
+  align-items: baseline;
 }
 
 .dt-large-menu-name {
+  min-width: 0;
+  overflow: hidden;
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dt-large-menu-name[role="button"] {
+  cursor: pointer;
+}
+
+.dt-large-menu-name[aria-expanded="true"] {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.dt-large-menu-title .dt-large-type {
+  flex: none;
 }
 
 .dt-large-stats-counts {
