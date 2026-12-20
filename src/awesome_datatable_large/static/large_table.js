@@ -675,6 +675,10 @@ export function mountLargeTable(root, options) {
   let menuColumn = null;
   let menuAnchor = null;
   let pressedOpen = null;
+  // Whether the open menu shows its column's whole name (when the name is
+  // cut): kept while the menu is drawn again, put back to one line as a menu
+  // opens.
+  let menuNameExpanded = false;
   // Column summaries received, by statsKey (column and filters), kept for
   // the table's life.
   const stats = new Map();
@@ -1576,7 +1580,59 @@ export function mountLargeTable(root, options) {
     if (list !== null) {
       renderChoices(list, menuColumn);
     }
+    fitMenuName();
     placeMenu();
+  }
+
+  /**
+   * Make the open menu's column name a button showing the whole name when it
+   * is cut on one line, or plain text when it fits. Measured on the shown
+   * menu: a hidden one has no size.
+   */
+  function fitMenuName() {
+    const name = menu.querySelector(".dt-large-menu-name");
+    if (name === null || !menu.matches(":popover-open")) {
+      return;
+    }
+    // Measure the name on one line, keeping where the menu is scrolled (a
+    // shorter menu would pull it back).
+    const scrolled = menu.scrollTop;
+    name.removeAttribute("aria-expanded");
+    const cut = name.scrollWidth > name.clientWidth;
+    setAttribute(name, "role", cut ? "button" : null);
+    setAttribute(name, "tabindex", cut ? "0" : null);
+    setAttribute(name, "title", cut ? name.textContent : null);
+    setAttribute(name, "aria-expanded", cut ? String(menuNameExpanded) : null);
+    menu.scrollTop = scrolled;
+  }
+
+  /**
+   * Show the menu's whole column name, or put it back on one line, and place
+   * the menu again for its new height.
+   *
+   * @param {HTMLElement} name The column name of the menu.
+   */
+  function toggleMenuName(name) {
+    menuNameExpanded = !menuNameExpanded;
+    setAttribute(name, "aria-expanded", String(menuNameExpanded));
+    placeMenu();
+  }
+
+  /**
+   * Return whether text inside an element is selected: a click that ends
+   * selecting the name to copy it does not fold the name.
+   *
+   * @param {Node} node Element.
+   * @returns {boolean} Whether the selection is not empty and inside it.
+   */
+  function selectedInside(node) {
+    const selection = document.getSelection();
+    return (
+      selection !== null &&
+      !selection.isCollapsed &&
+      node.contains(selection.anchorNode) &&
+      node.contains(selection.focusNode)
+    );
   }
 
   /**
@@ -1592,6 +1648,19 @@ export function mountLargeTable(root, options) {
     const title = element("div", "dt-large-menu-section dt-large-menu-title");
     const name = element("span", "dt-large-menu-name");
     name.textContent = column.name;
+    // The name answers only while it is cut (fitMenuName makes it a button).
+    name.addEventListener("click", () => {
+      if (name.hasAttribute("role") && !selectedInside(name)) {
+        toggleMenuName(name);
+      }
+    });
+    name.addEventListener("keydown", (event) => {
+      if (name.hasAttribute("role") && (event.key === "Enter" || event.key === " ")) {
+        // Space would scroll the menu.
+        event.preventDefault();
+        toggleMenuName(name);
+      }
+    });
     const type = element("span", "dt-large-type");
     type.textContent = column.type;
     title.append(name, " ", type);
@@ -1638,11 +1707,13 @@ export function mountLargeTable(root, options) {
     }
     menuColumn = column;
     menuAnchor = button;
+    menuNameExpanded = false;
     if (statsFailed === statsKey(column)) {
       statsFailed = null;
     }
     renderMenu();
     menu.showPopover();
+    fitMenuName();
     placeMenu();
     markExpanded();
     if (!stats.has(statsKey(column))) {
@@ -1776,8 +1847,17 @@ export function mountLargeTable(root, options) {
     markExpanded();
   }
 
-  /** Keep the open menu under its button when the page scrolls or resizes. */
+  /** Keep the open menu under its button when the page scrolls. */
   function onWindowMove() {
+    placeMenu();
+  }
+
+  /**
+   * Check again whether the open menu's column name is cut, and keep the
+   * menu under its button and inside the window, when the window resizes.
+   */
+  function onWindowResize() {
+    fitMenuName();
     placeMenu();
   }
 
@@ -1864,7 +1944,7 @@ export function mountLargeTable(root, options) {
   head.addEventListener("click", onHeadClick);
   menu.addEventListener("beforetoggle", onMenuBeforeToggle);
   window.addEventListener("scroll", onWindowMove, { capture: true, passive: true });
-  window.addEventListener("resize", onWindowMove, { passive: true });
+  window.addEventListener("resize", onWindowResize, { passive: true });
   observer.observe(root);
 
   const infoController = new AbortController();
@@ -1998,7 +2078,7 @@ export function mountLargeTable(root, options) {
       head.removeEventListener("click", onHeadClick);
       menu.removeEventListener("beforetoggle", onMenuBeforeToggle);
       window.removeEventListener("scroll", onWindowMove, { capture: true });
-      window.removeEventListener("resize", onWindowMove);
+      window.removeEventListener("resize", onWindowResize);
       root.replaceChildren();
       root.removeAttribute("aria-busy");
       root.classList.remove(...addedClasses);

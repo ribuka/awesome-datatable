@@ -1354,7 +1354,7 @@ Elements and classes of the large table:
 | `.dt-large-probe` | Hidden elements sized by the variables, which the script measures. |
 | `.dt-large-colhead-name`, `.dt-large-menu-button` | The first line of a column's header: its name and the button opening its menu. |
 | `.dt-large-menu` | The column menu (`popover`, `role="dialog"`, `aria-label="<name> menu"`), one per table. |
-| `.dt-large-menu-section`, `.dt-large-menu-title`, `.dt-large-menu-name` | The menu's parts, the first with the column's name and type. |
+| `.dt-large-menu-section`, `.dt-large-menu-title`, `.dt-large-menu-name` | The menu's parts, the first with the column's name and type. The name is on one line, cut with `…`; a cut name is a button (`role="button"`, `title` of the whole name) that shows the whole name wrapped and folds it again (`aria-expanded`), by a click, Enter, or Space. |
 | `.dt-large-stats-counts`, `.dt-large-stats-rows`, `.dt-large-stats-nulls` | `<rows> rows` and `<nulls> null`. |
 | `.dt-large-stats-loading`, `.dt-large-stats-error` | `Loading…` (`role="status"`) and `Failed to load the column summary.` (`role="alert"`). |
 | `.dt-large-histogram`, `.dt-large-bins`, `.dt-large-bin`, `.dt-large-bin-bar`, `.dt-large-ticks` | The histogram: an inline SVG (`role="img"`) of the bins, each with a `<title>` of its values and rows, and the smallest and largest value under it. |
