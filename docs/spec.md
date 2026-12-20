@@ -580,9 +580,9 @@ ribuka/ddviz の Viewer が、列の索引の上の「足した列だけ表示�
 `static/large_table.js`・`large_table.css` に足した。
 
 - 列のメニュー（2-5）に足す。`filter` が `null` の列には足さない。
-  - 並べ替え：`Sort ascending`・`Sort descending`・`Clear sort` のボタン（`aria-pressed` で今の並べ替えを示し、`Clear sort` はその列で並べ替えているときだけ押せる）。押すとすぐ効く。並べ替えは 1 列だけ。
+  - 並べ替え：`▲ Asc`・`▼ Desc` の 2 つのボタンを横に 1 段で並べたセグメンテッドコントロール（区画は `role="group"`・`aria-label="Sort"`、ボタンの中身は `<span aria-hidden="true">▲</span> Asc` のように印と名前で、アクセシブルな名前は `Asc`・`Desc`）。`aria-pressed` で今の並べ替えを示す。押されていない方を押すとその向きで並べ替え、押されている方をもう一度押すと並べ替えを外す（押されている方にだけ `title="Click again to clear the sort"`）。押すとすぐ効き、メニューは開いたまま。並べ替えは 1 列だけ。2 つのボタンは境目の角を丸めずに 1 つの枠に見せ、メニューの幅に広げず左に寄せる。前は `Sort ascending`・`Sort descending`・`Clear sort` の 3 つのボタンを縦に 3 段で並べていた（#99 で変えた）。理由：列メニューの縦の長さを詰めるため。通常の表の列メニュー（`▲ Asc`・`▼ Desc`）と揃えるため。
   - フィルタ（`form`）：`text`・`choice` は語の検索の欄（`type="search"`、`aria-label="Search <列名>"`）。`choice` はさらに、集計の `values` の値ごとの件数つきのチェックボックス（検索の欄の語で絞って出す。語の分け方は列の索引と同じく Python の `str.split()` の空白）。`number` は `Min`・`Max` の文字の欄（`inputmode="decimal"`）、`datetime` は `type="datetime-local"`（`step="1"`）。どれにも欠損値のフィルタ（`Any`・`Only null`・`No null` のラジオボタン。値は空・`is_null`・`is_not_null`）。
-  - [auto] `Apply`（`submit`。Enter でも）で効かせ、`Clear filter` でその列のフィルタを外して効かせる（`Clear sort` と見分けるため、名前に filter を付ける）。`Apply` までは下書き（列ごと）で、メニューを閉じても残す。理由：今の表のメニューと同じ操作。メニューは `Apply` の後も開いたままにし、新しい状態の集計を出す。
+  - [auto] `Apply`（`submit`。Enter でも）で効かせ、`Clear filter` でその列のフィルタを外して効かせる（名前に filter を付ける。付けたのは、前にあった `Clear sort` のボタンと見分けるためだった。`Clear sort` は #99 で無くなったが、名前は変えない）。`Apply` までは下書き（列ごと）で、メニューを閉じても残す。理由：今の表のメニューと同じ操作。メニューは `Apply` の後も開いたままにし、新しい状態の集計を出す。
 - 見出し：並べ替えた列は列名の後に向きの印（インラインの SVG の上向き・下向きの三角）と `aria-sort`。フィルタのある列は見出しに `dt-large-filtered` を付け、列名を `--dt-accent` の色にする。
 - 左上の角：フィルタがあるときは `<状態の行数> of <全行数> rows`、無ければ `<全行数> rows`。角は応答の届いた状態で数える（新しい状態の最初の応答までは前の状態の数）。
 - 行番号の列は `row_numbers`（元の行の位置）を出す（届いていない行は空）。
@@ -605,7 +605,7 @@ ribuka/ddviz の Viewer が、列の索引の上の「足した列だけ表示�
   - 「フィルタだけ」は `view.sort === null` かつ `isActive(view)`。フィルタの種類ごとの分岐は持たない（`isActive` がフィルタと数えるものはどれも割合で決める）。
   - 最悪の場合（[auto]）：割合が低くても行がまとまっている表（行の位置と相関する列で絞った表）も R0 になる。割合が閾値以上でも、行がちょうど `SLICE_GAP` より離れて並ぶように作った表では遅くなりうる。どちらも受け入れる（行の散らばりは画面から見えない）。
 - 読み出しの応答に `row_numbers` が無ければ、`cells` が無いときと同じく誤りにする（2-3 の E2E の route で作る応答にも `row_numbers` を足した）。理由：開発中で後方互換は要らない（AGENTS.md）。
-- 検査：`tests/e2e/test_large_sort_filter.py`（縦長 1,000,000 行）。`Sort descending` で一番上が最大値・行番号がその元の位置・下向きの印、`kind` の値を 1 つ選んで `Apply` で角が `<件数> of 1000000 rows`・列名の計算した色が `--dt-accent` と同じ・`Clear filter` で元に戻る、下書きが閉じても残る、`/large/read` を保留すると `Sorting…` と `Cancel` が出て `Cancel` で取り消しが送られ前に戻る、400 と 500 で `Failed to apply the sort or filter.` が出て前に戻る（500 では 300ms を過ぎても `Sorting…` に変わらない）。名前が `constructor`・`__proto__` の列のメニューで値を選んで `Apply` すると、その列のフィルタだけが送られる。保留した route は `held_routes` に、400 のコンソールのエラーは `expected_console_errors` に入れる。デモ（`tests/e2e/large_demo_app.py`）の `/large/read` は `read` の `ValueError` も 400 にした。先読みの検査は「フィルタだけの先読み」に書いた。
+- 検査：`tests/e2e/test_large_sort_filter.py`（縦長 1,000,000 行）。`Desc` で一番上が最大値・行番号がその元の位置・下向きの印・押された `Desc` をもう一度押すと元に戻る、並べ替えの区画が `role="group"`・名前 `Sort` で `Asc`・`Desc` の 2 つのボタンだけ（`Clear sort` が無い）・2 つの上端が同じ・押された方にだけ `title` が付き・もう一度押すと見出しの印と `aria-sort` が消えて行の順が戻りどちらも `aria-pressed="false"`・`Desc` の後に `Asc` で昇順、`kind` の値を 1 つ選んで `Apply` で角が `<件数> of 1000000 rows`・列名の計算した色が `--dt-accent` と同じ・`Clear filter` で元に戻る、下書きが閉じても残る、`/large/read` を保留すると `Sorting…` と `Cancel` が出て `Cancel` で取り消しが送られ前に戻る、400 と 500 で `Failed to apply the sort or filter.` が出て前に戻る（500 では 300ms を過ぎても `Sorting…` に変わらない）。名前が `constructor`・`__proto__` の列のメニューで値を選んで `Apply` すると、その列のフィルタだけが送られる。保留した route は `held_routes` に、400 のコンソールのエラーは `expected_console_errors` に入れる。デモ（`tests/e2e/large_demo_app.py`）の `/large/read` は `read` の `ValueError` も 400 にした。先読みの検査は「フィルタだけの先読み」に書いた。
 
 ## 式のフィルタ（#59）
 
@@ -1016,7 +1016,7 @@ uv run -m benchmarks.large_table.summarize_filter_view_reads           # 下の�
 **検査**：`tests/e2e/test_large_sort_filter.py`（縦長 1,000,000 行）。
 
 - `row` の `Max` を 499999（50%）にすると、最初の要求は見えている行だけ（`rows` が `[0, <見えている行の終わり>]`）、下へスクロールした後の要求は、見えている範囲を上下 1,000 行広げて状態の行数で切った `rows` と、最初の要求の列を左右 50 列広げて表の列数で切った `columns`（幅 600px で見えている列が 7 列より少ない画面）。スクロールした先の行の `row` の値と行番号の列が一致する。
-- `Sort descending` の後にスクロールした要求と、並べ替えのまま `row` の `Max` を 499999 にした最初の要求・その後にスクロールした要求は、見えている行だけ。
+- `Desc` で並べ替えた後にスクロールした要求と、並べ替えのまま `row` の `Max` を 499999 にした最初の要求・その後にスクロールした要求は、見えている行だけ。
 - `row` の `Max` を 999（0.1%、閾値より低い）にしてスクロールした要求は、見えている行だけ。
 
 ### 並べ替えた順の写し（#57）

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from large_demo_app import (
@@ -125,12 +126,12 @@ def _show_first_rows(page: Page) -> None:
 def test_sort_descending_shows_the_largest_value_first_with_its_row_number(
     page: Page, large_server_url: str
 ) -> None:
-    """Sort descending puts the maximum on top, numbered by its input position, with a down mark."""
+    """Desc puts the maximum on top, numbered by its input position, with a down mark; pressing it again clears."""
     reads = _bodies(page, READ_URL)
     _open(page, large_server_url)
     _show_first_rows(page)
 
-    _open_menu(page, "value").get_by_role("button", name="Sort descending").click()
+    _open_menu(page, "value").get_by_role("button", name="Desc", exact=True).click()
 
     expect(_cell(page, 0, VALUE)).to_have_text(format_value((TALL_ROWS - 1) / 4))
     expect(_row_number(page, 0)).to_have_text(str(TALL_ROWS - 1))
@@ -146,9 +147,67 @@ def test_sort_descending_shows_the_largest_value_first_with_its_row_number(
     }
     assert sorted_reads[0]["rows"][0] == 0
 
-    _menu(page).get_by_role("button", name="Clear sort").click()
+    _menu(page).get_by_role("button", name="Desc", exact=True).click()
 
     _show_first_rows(page)
+
+
+def _sort_buttons(page: Page) -> Locator:
+    """Return the sort group of the open column menu."""
+    return _menu(page).get_by_role("group", name="Sort", exact=True)
+
+
+def test_the_sort_buttons_are_asc_and_desc_in_one_row(page: Page, large_server_url: str) -> None:
+    """The sort is a group of Asc and Desc in one row; the pressed one has a title and clears the sort."""
+    reads = _bodies(page, READ_URL)
+    _open(page, large_server_url)
+    _show_first_rows(page)
+    _open_menu(page, "value")
+    group = _sort_buttons(page)
+    buttons = group.get_by_role("button")
+    expect(buttons).to_have_count(2)
+    expect(buttons.nth(0)).to_have_accessible_name("Asc")
+    expect(buttons.nth(1)).to_have_accessible_name("Desc")
+    assert [button.text_content() for button in buttons.all()] == ["▲ Asc", "▼ Desc"]
+    asc = group.get_by_role("button", name="Asc", exact=True)
+    desc = group.get_by_role("button", name="Desc", exact=True)
+    expect(_menu(page).get_by_role("button", name="Clear sort")).to_have_count(0)
+    asc_box, desc_box = asc.bounding_box(), desc.bounding_box()
+    assert asc_box is not None and desc_box is not None
+    assert asc_box["y"] == desc_box["y"]
+    for button in (asc, desc):
+        expect(button).to_have_attribute("aria-pressed", "false")
+        expect(button).not_to_have_attribute("title", re.compile(".*"))
+
+    desc.click()
+
+    expect(_header(page, VALUE)).to_have_attribute("aria-sort", "descending")
+    expect(desc).to_have_attribute("aria-pressed", "true")
+    expect(desc).to_have_attribute("title", "Click again to clear the sort")
+    expect(asc).to_have_attribute("aria-pressed", "false")
+    expect(asc).not_to_have_attribute("title", re.compile(".*"))
+
+    desc.click()
+
+    _show_first_rows(page)
+    expect(_header(page, VALUE)).not_to_have_attribute("aria-sort", re.compile(".*"))
+    for button in (asc, desc):
+        expect(button).to_have_attribute("aria-pressed", "false")
+        expect(button).not_to_have_attribute("title", re.compile(".*"))
+
+    desc.click()
+    expect(desc).to_have_attribute("aria-pressed", "true")
+    asc.click()
+
+    expect(_header(page, VALUE)).to_have_attribute("aria-sort", "ascending")
+    expect(_header(page, VALUE).locator(".dt-large-sort-icon svg")).to_have_count(1)
+    expect(asc).to_have_attribute("aria-pressed", "true")
+    expect(asc).to_have_attribute("title", "Click again to clear the sort")
+    expect(desc).to_have_attribute("aria-pressed", "false")
+    expect(_cell(page, 0, VALUE)).to_have_text("0")
+    expect(_cell(page, 1, VALUE)).to_have_text(format_value(0.25))
+    views = [body["view"]["sort"] for body in reads if "view" in body]
+    assert views[-1] == {"column": "value", "descending": False}
 
 
 def test_a_value_filter_counts_its_rows_and_marks_the_column(page: Page, large_server_url: str) -> None:
@@ -221,7 +280,7 @@ def test_a_slow_change_can_be_cancelled(
     page.route(f"**{READ_URL}", hold_sorted)
     cancels = _bodies(page, CANCEL_URL)
 
-    _open_menu(page, "value").get_by_role("button", name="Sort descending").click()
+    _open_menu(page, "value").get_by_role("button", name="Desc", exact=True).click()
 
     wait_for(page, lambda: len(held_routes) == 1)
     seq = json.loads(held_routes[0].request.post_data)["seq"]
@@ -256,7 +315,7 @@ def test_a_rejected_change_goes_back(
     _show_first_rows(page)
     page.route(f"**{READ_URL}", reject_sorted)
 
-    _open_menu(page, "value").get_by_role("button", name="Sort ascending").click()
+    _open_menu(page, "value").get_by_role("button", name="Asc", exact=True).click()
 
     expect(page.locator(".dt-large-status")).to_have_text("Failed to apply the sort or filter.")
     _show_first_rows(page)
@@ -280,7 +339,7 @@ def test_a_failed_change_goes_back_and_stays_failed(
     _show_first_rows(page)
     page.route(f"**{READ_URL}", break_sorted)
 
-    _open_menu(page, "value").get_by_role("button", name="Sort ascending").click()
+    _open_menu(page, "value").get_by_role("button", name="Asc", exact=True).click()
 
     status = page.locator(".dt-large-status")
     expect(status).to_have_text("Failed to apply the sort or filter.")
@@ -422,7 +481,7 @@ def test_a_sort_reads_only_the_rows_in_view(page: Page, large_server_url: str) -
     reads = _bodies(page, READ_URL)
     _open(page, large_server_url)
     _show_first_rows(page)
-    _open_menu(page, "value").get_by_role("button", name="Sort descending").click()
+    _open_menu(page, "value").get_by_role("button", name="Desc", exact=True).click()
     expect(_row_number(page, 0)).to_have_text(str(TALL_ROWS - 1))
     page.keyboard.press("Escape")
 

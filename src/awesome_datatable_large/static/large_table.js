@@ -1365,27 +1365,33 @@ export function mountLargeTable(root, options) {
   }
 
   /**
-   * Return the sort buttons of a column's menu.
+   * Return the sort buttons of a column's menu: `▲ Asc` and `▼ Desc` in one
+   * row. The pressed one clears the sort when pressed again.
    *
    * @param {{name: string}} column The column.
    * @returns {HTMLElement} The `.dt-large-menu-sort` section.
    */
   function sortSection(column) {
-    const section = element("div", "dt-large-menu-section dt-large-menu-sort");
+    const section = element("div", "dt-large-menu-section dt-large-menu-sort", {
+      role: "group",
+      "aria-label": "Sort",
+    });
     const sorted = viewState.sort?.column === column.name;
     const choices = [
-      ["Sort ascending", { column: column.name, descending: false }, sorted && !viewState.sort.descending],
-      ["Sort descending", { column: column.name, descending: true }, sorted && viewState.sort.descending],
-      ["Clear sort", null, false],
+      ["▲", "Asc", false],
+      ["▼", "Desc", true],
     ];
-    for (const [label, sort, pressed] of choices) {
+    for (const [mark, label, descending] of choices) {
+      const pressed = sorted && viewState.sort.descending === descending;
       const button = element("button", "dt-large-menu-item", { type: "button" });
-      button.textContent = label;
-      if (sort === null) {
-        button.disabled = !sorted;
-      } else {
-        setAttribute(button, "aria-pressed", String(pressed));
+      const icon = element("span", "", { "aria-hidden": "true" });
+      icon.textContent = mark;
+      button.append(icon, ` ${label}`);
+      setAttribute(button, "aria-pressed", String(pressed));
+      if (pressed) {
+        button.title = "Click again to clear the sort";
       }
+      const sort = pressed ? null : { column: column.name, descending };
       button.addEventListener("click", () =>
         applyView({ sort, filters: viewState.filters, expression: viewState.expression }),
       );
