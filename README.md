@@ -1289,10 +1289,12 @@ app.mount("/static/large", StaticFiles(directory=STATIC_DIR), name="large")
   more values have rows (the rows of the values listed after the fifth and
   of `others`). A string column shows only the counts.
 - The menu of a column whose `filter` is not `null` also has:
-  - `Sort ascending`, `Sort descending`, and `Clear sort` buttons, which
-    apply at once. The table is sorted by one column at a time: sorting by
-    another column drops the sort of the first. The sorted column's header
-    shows an up or down triangle (inline SVG) and `aria-sort`.
+  - `▲ Asc` and `▼ Desc` buttons side by side in one row (a group named
+    `Sort`), which apply at once; pressing the pressed one again clears the
+    sort (its tooltip says so), and the menu stays open. The table is
+    sorted by one column at a time: sorting by another column drops the
+    sort of the first. The sorted column's header shows an up or down
+    triangle (inline SVG) and `aria-sort`.
   - The filter of its kind: a search box (`text` and `choice`); for
     `choice`, checkboxes of the summary's values with their rows,
     narrowed by the words of the search box; `Min` and `Max` (`number`:
@@ -1360,7 +1362,7 @@ Elements and classes of the large table:
 | `.dt-large-out` | A bin or a value outside the filters (faded). |
 | `.dt-large-colhead.dt-large-filtered` | The header of a filtered column (its name in `--dt-accent`). |
 | `.dt-large-sort-icon` | The triangle of the sorted column, after its name. |
-| `.dt-large-menu-sort`, `.dt-large-menu-item` | The sort buttons of a menu (`aria-pressed` on the sort in use). |
+| `.dt-large-menu-sort`, `.dt-large-menu-item` | The sort group of a menu and its `▲ Asc` and `▼ Desc` buttons, joined in one row (`aria-pressed` on the sort in use). |
 | `.dt-large-filter`, `.dt-large-filter-field`, `.dt-large-filter-label`, `.dt-large-filter-input` | The filter of a menu (a form) and its labelled inputs. |
 | `.dt-large-choices`, `.dt-large-choice`, `.dt-large-choice-label`, `.dt-large-choice-value` | The values of a choice filter, each a checkbox with its rows (`.dt-large-count`). |
 | `.dt-large-filter-nulls`, `.dt-large-filter-null` | The null filter's radio buttons. |

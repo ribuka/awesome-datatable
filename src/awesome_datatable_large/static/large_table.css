@@ -561,31 +561,48 @@
   font-style: italic;
 }
 
-/* The sort of a column's menu: buttons that apply at once. */
+/* The sort of a column's menu: ▲ Asc and ▼ Desc side by side as one
+   segmented control, left-aligned; they apply at once. */
+.dt-large-menu-sort {
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 0;
+}
+
 .dt-large-menu-item {
-  padding: 0.2rem 0.35rem;
-  border: none;
-  border-radius: 4px;
+  position: relative;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid var(--dt-border);
+  border-radius: 0;
   color: var(--dt-fg);
   background: transparent;
   font: inherit;
-  text-align: left;
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.dt-large-menu-item:hover:not(:disabled),
+.dt-large-menu-item:first-child {
+  border-radius: 4px 0 0 4px;
+}
+
+.dt-large-menu-item:last-child {
+  border-radius: 0 4px 4px 0;
+}
+
+.dt-large-menu-item + .dt-large-menu-item {
+  margin-left: -1px;
+}
+
+.dt-large-menu-item:hover,
 .dt-large-menu-item:focus-visible {
   background: var(--dt-row-hover-bg);
 }
 
 .dt-large-menu-item[aria-pressed="true"] {
+  z-index: 1;
+  border-color: var(--dt-accent);
   color: var(--dt-accent);
   background: var(--dt-accent-soft);
-}
-
-.dt-large-menu-item:disabled {
-  color: var(--dt-muted);
-  cursor: default;
 }
 
 /* The filter of a column's menu: a draft until Apply. */
