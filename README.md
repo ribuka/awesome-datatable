@@ -38,7 +38,7 @@ uv sync
 uv run -m ruff check .
 uv run -m ty check
 uv run -m pytest
-uv run -m pytest -m e2e -n logical   # browser tests (needs Chrome)
+uv run -m pytest -m e2e -n 4   # browser tests (needs Chrome)
 ```
 
 CI runs all of them on every pull request to `main`; the browser tests run in
