@@ -2,14 +2,13 @@
 
 - A repository for awesome-datatable: a polars table filtered, sorted, and paged on the server and shown with htmx.
 - Always respond in Japanese.
-- This repository is in development (0.x); backward compatibility is NOT required.
-  - NEVER add or keep compatibility layers, deprecated aliases, or re-exports for old import paths.
+- This repository is in development (0.x), and the applications that use it pin a version, so backward compatibility is not required. When you rename or move something, update every reference and delete the old name instead of leaving a compatibility layer, deprecated alias, or re-export behind.
   - When the public API (`__all__` of `awesome_datatable`), a template macro, a query parameter, or a CSS/JS name changes, update `README.md` and the tests in the same change.
 - Coding rules for every language (keeping the code easy to change): [.agents/docs/common/coding.md](.agents/docs/common/coding.md)
 
 ## Working tree
 
-- NEVER edit, create, or delete tracked files on the local `main` branch unless the user explicitly asks for that edit on `main`.
+- Do not edit, create, or delete tracked files on the local `main` branch unless the user explicitly asks for that edit on `main`.
   - Investigation-only requests are read-only: no file edits at all, except scratch files under `tmp/<task-name>/`.
   - If a code or doc change seems necessary, propose it and wait for instructions, or create a branch or worktree first.
 
@@ -17,7 +16,7 @@
 
 - `docs/spec.md` holds the design of the large-table component (`awesome_datatable_large`) with its reasons, and the measurement results. Read the relevant sections before working on that component.
   - When you are making a change on a branch and a decision is made or a measurement is taken, update `docs/spec.md` in the same change.
-  - For investigation, questions, or review requests, do NOT edit `docs/spec.md`. Report findings in your reply (or an Issue comment) instead.
+  - For investigation, questions, or review requests, leave `docs/spec.md` unchanged and report findings in your reply (or an Issue comment).
 - The package imports only the standard library, polars, and Jinja2 (`tests/test_table_imports.py`); it never depends on a web framework or on an application that uses it.
 - The component loads no external resource (scripts, stylesheets, fonts, icons, or images from a CDN or any other URL).
   Keep icons as inline SVG in the templates or as files shipped in `static/` (`tests/test_no_external_resources.py`).
@@ -25,10 +24,10 @@
 
 ## Python
 
-- Always use `uv run -m`.
-- NEVER use `python -m`.
+- Run Python through `uv run -m` (for example `uv run -m pytest`), not `python -m`: uv runs the project's locked environment, while `python` is whichever interpreter is on PATH.
 - Coding rules: [.agents/docs/common/python.md](.agents/docs/common/python.md), with this exception for this repository:
-  - The `__init__.py` of `awesome_datatable` and of `awesome_datatable_large` is a thin, explicit re-export of the package's public API (`__all__`; `tests/test_public_api.py`). Keep every other module's names imported from the module that defines them.
+  - Its rule on ty does not apply yet: ty is not set up here. Remove this exception in the change that adds ty to `pyproject.toml` and CI.
+- The public API is the `__all__` of `awesome_datatable` (`tests/test_public_api.py`) and of `awesome_datatable_large`. The latter does not re-export `LargeTableReader`, so that an application can import the package without loading polars.
 
 ## Tests
 
@@ -51,7 +50,7 @@
 ## Github
 
 - Commit: [.agents/docs/common/commit.md](.agents/docs/common/commit.md)
-- NEVER include session URLs in pull request descriptions.
+- Do not include session URLs in pull request descriptions.
 
 ### Applications that use this repository
 
@@ -61,4 +60,4 @@
 ## Temporary files
 
 - Create all temporary scripts and investigation files under `tmp/<task-name>/` at the repository root (one subdirectory per task), never directly in `tmp/`.
-- When the task is complete, delete only the files you created, then the empty `tmp/<task-name>/` with `rmdir`. NEVER delete `tmp/` itself or other subdirectories: other agents may be using them.
+- When the task is complete, delete only the files you created, then the empty `tmp/<task-name>/` with `rmdir`. Leave `tmp/` itself and other subdirectories in place: other agents may be using them.

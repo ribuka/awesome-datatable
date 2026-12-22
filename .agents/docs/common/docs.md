@@ -1,4 +1,4 @@
-<!-- source: ribuka/ddviz/.agents/docs/common/docs.md @ 490dbe3597fe5a10c487bd5956c4df45f66e9c3f -->
+<!-- source: ribuka/ddviz/.agents/docs/common/docs.md @ ee0c44d45653ddfb755248957181210a1357eb0f -->
 
 # Docs
 
@@ -13,8 +13,8 @@ Rules for writing READMEs, `docs/`, and agent docs (`AGENTS.md`, `.agents/docs/`
   - How to try it: a Quickstart of commands the reader can copy and run.
   - Where the details are: a list of links into `docs/`.
 - Keep a section in the root README only if a first-time reader needs it in their first five minutes. Move the rest to `docs/`.
-- NEVER write specification-level detail in the root README: option lists, edge cases, design reasons, measurements.
-- AVOID decorations (banner images, rows of badges, language bars) that push the Quickstart down.
+- Do not write specification-level detail in the root README: option lists, edge cases, design reasons, measurements.
+- Leave out decorations (banner images, rows of badges, language bars) that push the Quickstart down.
 
 Template:
 
@@ -43,7 +43,7 @@ Template:
 - Write one file per topic: `docs/<topic>.md`, or `docs/<topic>/README.md` when the topic needs several files.
 - Start each file with one line stating what it covers.
 - Write each link with what the reader finds there, not the bare file name: `[Configuration](docs/config.md): every setting and its default`.
-- NEVER copy a summary of a linked file back into the README or another doc. Link to it.
+- Do not copy a summary of a linked file back into the README or another doc. Link to it.
 
 ## Usage examples
 
@@ -63,7 +63,8 @@ Template:
 - Write in bullet lists: one point per bullet, one line where possible.
 - Use a paragraph only for a reason that bullets cannot carry.
 - Use a table for a list of files, options, or commands that share the same columns.
-- In docs for agents, start a rule with `ALWAYS`, `NEVER`, `PREFER`, or `AVOID` when its strength matters.
+- In docs for agents, write each rule as a plain sentence, with its reason when the reason is not obvious. Do not mark a rule's strength with words in capital letters: agents apply such a rule more widely than written, and the reason tells them where it stops.
+- When breaking a rule must stop a change, check it with a test, a lint rule, or CI as well; a doc alone does not stop it.
 
 ## One place per fact
 

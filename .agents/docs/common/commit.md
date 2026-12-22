@@ -1,4 +1,4 @@
-<!-- source: ribuka/ddviz/.agents/docs/common/commit.md @ 490dbe3597fe5a10c487bd5956c4df45f66e9c3f -->
+<!-- source: ribuka/ddviz/.agents/docs/common/commit.md @ ee0c44d45653ddfb755248957181210a1357eb0f -->
 
 # Commit
 
@@ -31,6 +31,6 @@ fix: load_config が空のファイルで落ちないようにする
 
 ## Attribution
 
-- NEVER include session URLs (e.g. `https://claude.ai/code/session_...`) in commit messages.
+- Do not include session URLs (e.g. `https://claude.ai/code/session_...`) in commit messages.
   - Omit the `Claude-Session:` trailer.
 - `Co-Authored-By:` trailers are allowed.

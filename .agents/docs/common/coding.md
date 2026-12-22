@@ -1,4 +1,4 @@
-<!-- source: ribuka/ddviz/.agents/docs/common/coding.md @ 490dbe3597fe5a10c487bd5956c4df45f66e9c3f -->
+<!-- source: ribuka/ddviz/.agents/docs/common/coding.md @ ee0c44d45653ddfb755248957181210a1357eb0f -->
 
 # Coding
 
@@ -18,22 +18,22 @@ These rules apply to every language and to tests. Each language's file adds what
   - Deleting functions, parameters, and branches the change made unused.
   - Updating a module's responsibility statement when its responsibility changes.
 - Put such refactoring in its own `refactor:` commit before the change that needs it, and keep behavior the same in that commit.
-- Do NOT refactor code the task does not touch. List debt noticed there in the PR description under "気づいた負債" instead.
+- Do not refactor code the task does not touch. List debt noticed there in the PR description under "気づいた負債" instead.
 
 ## Modules
 
 - Keep one primary responsibility per module, stated at its top.
-- NEVER append a distinct responsibility to an existing module; create a focused module or package instead.
-- Import names from the module that defines them. NEVER add modules that only re-export. When refactoring changes an import path, update every reference.
-- NEVER introduce circular imports or generic catch-all modules such as `utils.py` or `helpers.js`.
-- Size is a reason to look, not a reason to split. NEVER split modules based on line count alone.
+- Do not append a distinct responsibility to an existing module; create a focused module or package instead.
+- Import names from the module that defines them, or from a package's public API. Do not add other modules that only re-export. When refactoring changes an import path, update every reference; do not keep the old path as a re-export.
+- Do not introduce circular imports or generic catch-all modules such as `utils.py` or `helpers.js`.
+- Size is a reason to look, not a reason to split. Do not split modules based on line count alone.
 
 ## Functions and classes
 
 - For a variant of existing behavior, pass the difference as a value or a callable instead of copying the function.
 - Prefer a separate function over a boolean parameter that switches what a function does.
 - Do not grow a function by adding another mode branch; split it into stages first (as a `refactor:` commit).
-- Functions are held to complexity limits (cyclomatic complexity, branches, statements; each language's file says where the values are and how they are checked). NEVER raise the limits or add a `noqa` for them; split the function instead.
+- Functions are held to complexity limits (cyclomatic complexity, branches, statements; each language's file says where the values are and how they are checked). Do not raise the limits or add a `noqa` for them; split the function instead.
 - Existing `noqa` marks for these limits are debt from before the limits. Do not make such a function longer or more complex; when a change brings it under the limits, remove the mark (a stale mark fails the check).
 
 ## Tests
