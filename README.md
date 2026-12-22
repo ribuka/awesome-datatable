@@ -109,7 +109,7 @@ The large table's paths are under `src/awesome_datatable_large/`.
 | `assets.py` | `STATIC_DIR`: the directory of `large_table.js`, `column_index.js`, and `large_table.css`. | Not imported |
 | `static/large_table.js`, `static/large_table.css` | The page of the table: `mountLargeTable` (an ES module) draws the cells in view with virtual scrolling both ways, reads the range in view widened, drops stale responses, and cancels reads no longer needed; opens a column's menu with its summary, asked for once per column; the look of the table, its column menus, and the column index (every class starts with `dt-large`). | Not imported |
 | `static/column_index.js` | The column index: `mountColumnIndex` (an ES module that does not import `large_table.js`) lists every column with a search, drawing only the items in view, and scrolls the table to a column on a click through the table's handle. | Not imported |
-| `messages.py` | The requests and responses and their JSON values: `ReadRequest`, `ReadResponse`, `ColumnInfo`, `TableInfo`, `ColumnStatsRequest`, `ColumnStatsResponse` (with `StatsHistogram`, `StatsBin`, `StatsValue`), `CancelRequest`, `CancelledResponse`, and `CopyState` (the state of the copy of the table). | Not imported |
+| `messages.py` | The requests and responses and their JSON values: `ReadRequest`, `ReadResponse`, `ColumnInfo`, `TableInfo`, `ColumnStatsRequest`, `ColumnStatsResponse` (with `StatsHistogram`, `StatsBin`, `StatsValue`), `CancelRequest`, and `CancelledResponse`. | Not imported |
 | `reader.py` | `LargeTableReader`: reads a range of rows by a range of columns of a `LazyFrame` or of Parquet files, counts a column's summary once and keeps it, and cancels a running read or summary. Not re-exported by `__init__.py`. | Imported |
 
 ## Use
@@ -789,37 +789,10 @@ expression_reader = LargeTableReader(
 - `compile_expression` (optional) turns the text of a view's expression
   filter into a polars expression; without it, every expression filter is
   rejected. See [Expression filter](#expression-filter).
-- `copy_mode` (optional, `"background"` by default) says when the reader
-  makes the copy of the table that sorted and filtered reads read their
-  rows from (see
-  [Sort and filter caches](#sort-and-filter-caches)):
-  - `"background"` starts it in a background thread when the reader is
-    made, and sorted reads read the table itself until it is ready; the
-    background copy waits while reads run, so it is ready about 34 seconds
-    (on 100 million rows by 60 columns) after reads stop.
-  - `"on_sort"` makes it in the first sorted read (which then takes about
-    30 seconds on that table, and which `cancel` stops).
-  - `"never"` never makes the copy and never reads one, even a copy of the
-    same version already in `cache_dir` (made by another reader): every
-    read reads the table itself, as before the copy existed, and the
-    reader deletes no copy. Choose it when the application does not want
-    the copy (about the size of the input); the choice is made before
-    anything starts, so no copy appears later.
-
-  With `"background"` or `"on_sort"`, a filter without a sort never makes
-  the copy: it reads the copy once it exists.
-- `reader.close()` stops the copy being made in the background and returns
-  once polars has stopped and its temporary file is removed (a copy made
-  already is kept). Call it when the application ends (for example in its
-  shutdown handler); reads still work afterwards. With `copy_mode="never"`
-  there is nothing to stop.
-- `reader.copy_state()` tells whether the copy is ready, being made,
-  waiting, failed, or not there; see [State of the copy](#state-of-the-copy).
 - The schema and the number of rows are read once, when the reader is made.
 - `ValueError`: an empty list of files, a `cache_dir` that is not an
   existing directory, a `LazyFrame` without `cache_key` (or with an empty
-  one), a list of files with a `cache_key`, or a `copy_mode` other than
-  `"background"`, `"on_sort"`, and `"never"`. `TypeError`: a source that is
+  one), or a list of files with a `cache_key`. `TypeError`: a source that is
   neither (such as one path as a string).
 
 `read`, `column_stats`, `cancel`, and `info` may be called at the same time
@@ -852,7 +825,7 @@ travels: HTTP, a pipe to a child process, and so on.
 - `ReadResponse.to_json()`: `{"seq": 12, "total_rows": 100000000,
   "total_columns": 60, "rows": [1000, 1100], "columns": [{"name": "f00",
   "type": "f64", "filter": "number"}], "cells": [["0.12", null]],
-  "row_numbers": [1000, 1001], "copy_state": "ready"}`.
+  "row_numbers": [1000, 1001]}`.
   - `total_rows` is the rows of the view: those of the table, or those
     the filters keep.
   - `rows` and the columns are the ranges read: the request's, cut at the
@@ -863,9 +836,6 @@ travels: HTTP, a pipe to a child process, and so on.
     value.
   - `row_numbers` is the input position (from 0) of each row read; without
     a sort or filter it is `list(range(*rows))`.
-  - `copy_state` (`ReadResponse.copy_state`) is the state of the copy of
-    the table when the read ended, as `reader.copy_state()` returns it (see
-    [State of the copy](#state-of-the-copy)). The page does not use it.
 - `CancelledResponse.to_json()`: `{"seq": 12, "cancelled": true}`.
 - `ColumnStatsRequest`: `seq` comes from the same sequence as the reads'
   (the page increases it with each request of either kind), and `column`
@@ -1053,9 +1023,8 @@ A read with a sort or filter takes the rows of the view from its cache:
 the row numbers of the view, in its order, written once under `cache_dir`
 as a Parquet file of one column (`UInt32`, or `UInt64` for a table of
 2**32 rows or more), and read by range. The rows are then read by their
-numbers (rows less than 1,024 apart as one slice, every slice at the same
-time) from the copy of the table, or from the table itself while there is
-no copy.
+numbers from the table itself (rows less than 1,024 apart as one slice,
+every slice at the same time).
 
 - The file is `<cache_dir>/<SHA-256 in hex>.parquet`, the hash of
   `{"format": 1, "source": ..., "sort": ..., "filters": ...}` as JSON with
@@ -1067,141 +1036,25 @@ no copy.
   (`<hex>.<random>.tmp`) and renamed when they are all written, so a cache
   is always whole. Of two requests for the same view at the same time, one
   writes the file and the other waits for it.
-- The component never deletes a cache of row numbers: old ones are only no
-  longer used. Each view of a 100-million-row table takes about 300MB;
-  delete `cache_dir` when the application wants (for example when it ends).
+- The component never deletes a cache: old ones are only no longer used.
+  Each view of a 100-million-row table takes about 300MB; delete `cache_dir`
+  when the application wants (for example when it ends).
 - `cancel(seq)` while a cache is written stops polars and returns
   `CancelledResponse(seq)` at once; the temporary file is removed when
   polars has stopped. A request waiting for another's cache stops waiting.
   A sort of 100 million rows takes seconds (see `docs/spec.md`); work that
   does not stop is the application's to kill, as for any read.
 
-The copy of the table, for sorted and filtered reads:
+How long a read of a view takes, once its cache is made (100 rows by 50
+columns of 100 million rows by 60 columns, at the 95th percentile; see
+`docs/spec.md`):
 
-- Rows of a sort are scattered over the table, and each one read from the
-  input's large row groups decodes a whole page of every column. The copy
-  holds every column of the table in the table's order, written again with
-  row groups of 16,384 rows (zstd), so a scattered row is cheap to read: on
-  100 million rows by 60 columns, a sorted read of 100 rows by 50 columns
-  takes about 0.27 seconds instead of about 1.2 at the 95th percentile (see
-  `docs/spec.md`, "並べ替えた順の写し（#57）" and
-  "写しを作っている間の読み出し（#73）").
-- A filter without a sort reads the copy too once it exists, but never
-  makes it or starts it. A filter that keeps few rows scatters them over
-  the table as a sort does: on that table, a read of 100 rows by 50 columns
-  of a filter keeping 0.1% of the rows takes about 0.08 seconds from the
-  copy instead of about 0.39 from the table, and one keeping 0.01% about
-  0.14 instead of 0.74, at the 95th percentile. Filters keeping more rows
-  are faster from the copy too (see `docs/spec.md`,
-  "フィルタだけの写しの読み出し（#75）").
-- The reader keeps one scan of the copy for as long as the file stays the
-  same (name, size, and modification time): the copy has a row group per
-  16,384 rows, so its footer is large (about 30MB on that table), and a new
-  scan at every read would read it again each time.
-- There is one copy per table (every sort of the table uses it), at
-  `<cache_dir>/<source hash>.<version hash>.copy.parquet`: the source hash
-  is that of the absolute paths of the files (or the `cache_key` of a
-  `LazyFrame`), the version hash that of their sizes and modification
-  times. It is written to `<name>.<random>.tmp` beside it and renamed when
-  whole. Within a reader it is made once: a sorted read that needs it while
-  it is being made waits for it (`copy_mode="on_sort"`) or reads the table.
-- Size: about the size of the input (about 28GiB for 100 million rows by 60
-  columns), per table. Making it takes about 30 seconds and 3GiB of memory
-  on that table.
-- When a new copy is written, the component deletes the copies of older
-  versions of the same files (same paths, another size or modification
-  time) in `cache_dir`, and nothing else: no file outside `cache_dir`, no
-  copy of other files or of another `cache_key`, and no cache of row
-  numbers. A copy that cannot be deleted (for example one still open) is
-  left.
-- The copy made in the background takes 1,048,576 rows of the table at a
-  time, and before each batch waits until no read is running and the last
-  one ended 0.5 seconds ago, so that reads do not compete with it for the
-  CPU and the disk; a batch is read (as a slice of the table, as reads
-  take their rows) only after that wait. With no reads it takes about 33
-  seconds on 100 million rows by 60 columns; while reads keep coming it
-  does not move on, and is ready about 34 seconds after they stop.
-- A process makes one copy in the background at a time: the copies of
-  other readers wait until it is ready or stopped, because each one holds
-  a polars thread while it waits. With fewer than 2 polars threads the
-  copy does not wait for reads.
-- Until the copy is ready, sorted reads read the table itself: on that
-  table about 1.05 seconds at the median and 1.17 at the 95th percentile
-  (the limit is 1.2; the table is read from the disk where the operating
-  system's file cache does not hold it). Reads with no sort take about
-  0.08 seconds at the 95th percentile. Filtered reads read the table
-  itself too, as without a copy (about 0.40 and 0.84 seconds for the
-  filters above while the copy is being made). Sorted and filtered reads
-  switch to the copy once it is ready. With `copy_mode="on_sort"` nothing
-  runs in the background, and the first sorted read takes about 30 seconds
-  instead.
-- With `copy_mode="never"` none of this applies: there is no copy, and
-  sorted and filtered reads always read the table itself, as they do above
-  while there is no copy.
-- A copy that cannot be made (for example a type Parquet cannot hold)
-  leaves sorted and filtered reads on the table itself, and is logged as a
-  warning (see [State of the copy](#state-of-the-copy)).
-
-### State of the copy
-
-Until the copy is ready, sorted and filtered reads are slower; the
-application can tell it and show a note such as "Preparing faster sorting"
-(the component's template and script show nothing).
-
-- `reader.copy_state()` returns the state of the copy of the files'
-  current version, from what that reader knows. It returns at once,
-  without waiting for a read or the copy, and may be called at any time
-  from any thread, also after `close()`.
-- `ReadResponse.copy_state` is the state when its read ended; its JSON has
-  it as `"copy_state"`.
-- The state is a string, one of the five values of `CopyState` (a
-  `typing.Literal` exported by `awesome_datatable_large`):
-
-| State | Meaning |
-| --- | --- |
-| `"ready"` | The copy exists, and sorted and filtered reads read it (made by this reader or by another one). |
-| `"waiting"` | The copy made in the background waits for its turn: a process makes one background copy at a time, and another reader's copy is being made. |
-| `"building"` | This reader writes the copy: in the background (also while it waits for reads to stop), or in a sorted read with `copy_mode="on_sort"`. |
-| `"failed"` | This reader could not make the copy. It does not try again until the files change (a new version), and reads read the table itself. |
-| `"none"` | No copy, and nothing in this reader makes it now. |
-
-- `"none"` is the state with `copy_mode="never"` (always, even when a
-  copy exists), with `copy_mode="on_sort"` before the first sorted read,
-  and after the copy is removed from outside (for example by another
-  process) or the files change, until the next sorted read makes the copy
-  again or starts it in the background. A filter alone does not make the
-  copy, so it leaves `"none"`.
-- `"waiting"` is only the wait for the background copies of other readers
-  of the same process. The state tells what this reader does, and it does
-  not look at other processes: while another process writes the same
-  copy, this reader writes its own too (`"building"`), and the copy is
-  `"ready"` as soon as one of them is renamed to its name.
-- After `close()`: `"ready"` if the copy exists, `"failed"` if it failed,
-  and otherwise `"none"` (a background copy stopped by `close()` is not
-  started again). With `copy_mode="on_sort"`, a sorted read after
-  `close()` still makes the copy (`"building"`, then `"ready"`).
-- A cancelled sorted read that was making the copy (`copy_mode="on_sort"`)
-  leaves `"none"`, not `"failed"`: the next sorted read makes it.
-- When a copy cannot be made, the logger `awesome_datatable_large`
-  (standard `logging`) writes a `WARNING` with the path of the copy and
-  the exception (with its traceback), and reads go on with the table
-  itself. No other change of state is logged.
-
-A note for the page, beside the read route:
-
-```python
-# The note to show while sorted and filtered reads are slow; None once the
-# copy is ready, or when there is none to wait for.
-COPY_NOTES = {
-    "waiting": "Preparing faster sorting (waiting for another table)...",
-    "building": "Preparing faster sorting...",
-    "failed": "Sorting stays slow for this table.",
-}
-
-
-def copy_note() -> str | None:
-    return COPY_NOTES.get(reader.copy_state())
-```
+- A sort scatters its rows over the table, and each one read from the
+  input's large row groups decodes a whole page of every column: about 1.2
+  seconds.
+- A filter that keeps few rows scatters them as a sort does: about 0.39
+  seconds when it keeps 0.1% of the rows, and about 0.74 when it keeps
+  0.01%. A filter that keeps 1% or more takes less than 0.3 seconds.
 
 ### Cancelling
 
