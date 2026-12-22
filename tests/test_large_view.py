@@ -64,21 +64,15 @@ def table() -> pl.DataFrame:
 def reader(
     request: pytest.FixtureRequest, table: pl.DataFrame, tmp_path: Path
 ) -> LargeTableReader:
-    """Return a reader of the table from a LazyFrame or from two Parquet files.
-
-    The copy of the table is made by the first sorted read, so that a check
-    that nothing is written sees only the caches.
-    """
+    """Return a reader of the table from a LazyFrame or from two Parquet files."""
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
     if request.param == "lazy":
-        return LargeTableReader(
-            table.lazy(), cache_dir=cache_dir, cache_key="view", copy_mode="on_sort"
-        )
+        return LargeTableReader(table.lazy(), cache_dir=cache_dir, cache_key="view")
     paths = [tmp_path / "part-0.parquet", tmp_path / "part-1.parquet"]
     table.head(FIRST_FILE_ROWS).write_parquet(paths[0])
     table.tail(table.height - FIRST_FILE_ROWS).write_parquet(paths[1])
-    return LargeTableReader(paths, cache_dir=cache_dir, copy_mode="on_sort")
+    return LargeTableReader(paths, cache_dir=cache_dir)
 
 
 def _config(table: pl.DataFrame) -> TableConfig:
