@@ -39,8 +39,11 @@
 - Run lint: `uv run -m ruff check .`
 - Run type check: `uv run -m ty check`
 - Run tests: `uv run -m pytest --tb=short -q`
-- Run E2E tests (needs Chrome): `uv run -m pytest -m e2e -n logical --tb=short -q`
+- Run E2E tests (needs Chrome): `uv run -m pytest -m e2e -n 4 --tb=short -q`
 - CI runs all of them on every pull request to main.
+- Running the whole suite locally is fine. Do not repeat tests locally under load: do not start processes that only burn CPU, and do not repeat tests with more than 4 xdist workers.
+  - Reason: the development PC has restarted unexpectedly during heavy work.
+  - Allowed locally: repeating a test on its own without `-n`, and deterministic reproductions (such as delaying an event).
 
 ## Docs
 
