@@ -50,7 +50,8 @@ def test_summary_collects_the_frame_once_for_counts_and_choices(
 
     def counted(self: pl.LazyFrame, *args: object, **kwargs: object) -> pl.DataFrame:
         calls.append(self)
-        return collect(self, *args, **kwargs)  # type: ignore[arg-type]
+        # The arguments are passed on as they came; ty cannot match them to an overload.
+        return collect(self, *args, **kwargs)  # ty: ignore[no-matching-overload]
 
     monkeypatch.setattr(pl.LazyFrame, "collect", counted)
 

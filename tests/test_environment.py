@@ -53,13 +53,15 @@ def test_asset_urls_follow_the_files(tmp_path: Path, monkeypatch: pytest.MonkeyP
 def test_static_url_is_required() -> None:
     """Without ``static_url`` the environment is not configured."""
     with pytest.raises(TypeError):
-        configure_environment(Environment())  # type: ignore[call-arg]
+        # The wrong call is what the test checks.
+        configure_environment(Environment())  # ty: ignore[missing-argument]
 
 
 def test_static_url_is_keyword_only() -> None:
     """``static_url`` passed by position is a ``TypeError``."""
     with pytest.raises(TypeError):
-        configure_environment(Environment(), "/datatable")  # type: ignore[misc]
+        # The wrong call is what the test checks.
+        configure_environment(Environment(), "/datatable")  # ty: ignore[missing-argument, too-many-positional-arguments]
 
 
 def test_templates_get_the_query_parameter_names() -> None:

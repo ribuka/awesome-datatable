@@ -87,7 +87,7 @@ def _config(table: pl.DataFrame) -> TableConfig:
         table_id="t",
         key="int",
         columns=tuple(
-            ColumnConfig(name, filter=KINDS[name], sortable=KINDS[name] is not None)  # type: ignore[arg-type]
+            ColumnConfig(name, filter=KINDS[name], sortable=KINDS[name] is not None)
             for name in table.columns
         ),
         url="/t",
@@ -108,8 +108,8 @@ def _state(view: View) -> TableState:
         descending=False if view.sort is None else view.sort.descending,
         text=dict(view.filters.text),
         equals=dict(view.filters.equals),
-        ranges=ranges,  # type: ignore[arg-type]
-        nulls=dict(view.filters.nulls),  # type: ignore[arg-type]
+        ranges=ranges,
+        nulls=dict(view.filters.nulls),
     )
 
 

@@ -25,8 +25,7 @@
 ## Python
 
 - Run Python through `uv run -m` (for example `uv run -m pytest`), not `python -m`: uv runs the project's locked environment, while `python` is whichever interpreter is on PATH.
-- Coding rules: [.agents/docs/common/python.md](.agents/docs/common/python.md), with this exception for this repository:
-  - Its rule on ty does not apply yet: ty is not set up here. Remove this exception in the change that adds ty to `pyproject.toml` and CI.
+- Coding rules: [.agents/docs/common/python.md](.agents/docs/common/python.md)
 - The public API is the `__all__` of `awesome_datatable` (`tests/test_public_api.py`) and of `awesome_datatable_large`. The latter does not re-export `LargeTableReader`, so that an application can import the package without loading polars.
 
 ## Tests
@@ -38,6 +37,7 @@
 ### Verification commands
 
 - Run lint: `uv run -m ruff check .`
+- Run type check: `uv run -m ty check`
 - Run tests: `uv run -m pytest --tb=short -q`
 - Run E2E tests (needs Chrome): `uv run -m pytest -m e2e -n logical --tb=short -q`
 - CI runs all of them on every pull request to main.

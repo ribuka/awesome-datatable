@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime
 
@@ -51,7 +52,8 @@ def test_fragment_names_its_query_controls_by_the_parameter_names(
     environment: Environment, fragment: Render, config: TableConfig, frame: pl.DataFrame
 ) -> None:
     """Every query control of the fragment takes its name from ``dt_parameters``."""
-    renamed = {key: f"x{name}" for key, name in environment.globals["dt_parameters"].items()}
+    parameters: Mapping[str, str] = environment.globals["dt_parameters"]
+    renamed = {key: f"x{name}" for key, name in parameters.items()}
     environment.globals["dt_parameters"] = renamed
     shown = replace(config, search=True, page_sizes=(5,))
     view = apply_state(frame, parse_state({}, shown), shown)

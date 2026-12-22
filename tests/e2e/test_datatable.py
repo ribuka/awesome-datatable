@@ -429,7 +429,10 @@ def _sort_query(url: str) -> tuple[str, str, str] | None:
     if "/files?" not in url:
         return None
     query = parse_qs(urlparse(url).query, keep_blank_values=True)
-    return tuple(query.get(f"files.{name}", [""])[-1] for name in ("sort", "order", "abs"))
+    sort, order, absolute = (
+        query.get(f"files.{name}", [""])[-1] for name in ("sort", "order", "abs")
+    )
+    return sort, order, absolute
 
 
 def test_column_menu_works_from_the_keyboard(page: Page, server_url: str) -> None:

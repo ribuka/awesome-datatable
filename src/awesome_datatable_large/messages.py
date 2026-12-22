@@ -263,7 +263,7 @@ class ViewSort:
             ``descending``, or a field has the wrong type.
         """
         fields = _fields(data, _SORT_KEYS, "sort")
-        return cls(column=_text(fields["column"], "sort.column"), descending=fields["descending"])  # type: ignore[arg-type]
+        return cls(column=_text(fields["column"], "sort.column"), descending=fields["descending"])
 
     def to_json(self) -> dict[str, object]:
         """Return the sort as a JSON object.

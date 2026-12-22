@@ -80,7 +80,7 @@ def test_apply_state_filters_every_column_type(
     frame: pl.DataFrame, config: TableConfig, state: TableState, expected: list[str]
 ) -> None:
     """Each filter kind selects the matching rows in the frame's order."""
-    assert _keys(frame.lazy(), state, config) == expected  # type: ignore[arg-type]
+    assert _keys(frame.lazy(), state, config) == expected
 
 
 @pytest.mark.parametrize(

@@ -21,6 +21,7 @@ dev = [
     "pytest-xdist==3.8.0",
     "ruff==0.16.7",
     "starlette==1.7.0",
+    "ty==1.5.0",
     "uvicorn==0.54.0",
 ]
 
@@ -62,3 +63,26 @@ max-statements = 50
 
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"
+
+[tool.ty.analysis]
+# Only benchmarks/large_table/process_tree.py uses psutil, added with `uv run --with psutil`.
+allowed-unresolved-imports = ["psutil"]
+
+[tool.ty.rules]
+# These fire many times on code that works (narrowing `X | None`, literals passed
+# as wider types in tests); the other rules gate CI.
+invalid-argument-type = "ignore"
+invalid-assignment = "ignore"
+missing-attribute = "ignore"
+missing-union-attribute = "ignore"
+not-subscriptable = "ignore"
+
+[[tool.ty.overrides]]
+include = ["benchmarks/**"]
+
+[tool.ty.overrides.rules]
+# The benchmarks do arithmetic on their JSON records, typed `dict[str, object]`.
+unsupported-operator = "ignore"
+
+[tool.ty.terminal]
+error-on-warning = true
