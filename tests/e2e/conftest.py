@@ -142,8 +142,8 @@ def large_parquet_files(tmp_path_factory: pytest.TempPathFactory) -> dict[str, P
 @pytest.fixture
 def large_reader(
     request: pytest.FixtureRequest, large_parquet_files: dict[str, Path], tmp_path: Path
-) -> Iterator[LargeTableReader]:
-    """Yield the reader of the large demo table of a test, and close it after.
+) -> LargeTableReader:
+    """Return the reader of the large demo table of a test.
 
     The closest ``large_table`` marker chooses the table, such as
     ``@pytest.mark.large_table("wide")``: ``"tall"`` (the default) and
@@ -161,16 +161,11 @@ def large_reader(
     tmp_path : Path
         Temporary directory of the test, under which the cache directory is.
 
-    Yields
-    ------
+    Returns
+    -------
     LargeTableReader
         The reader of the chosen table, whose expression filters are
-        compiled by ``demo_compile_expression``; it makes the copy of its
-        table in the background (``copy_mode="background"``), stopped by ``close``
-        after the test. The reader of ``"very_wide"`` makes no copy
-        (``copy_mode="never"``): its tests do not sort, and making the copy of
-        100,000 columns commits about 24 GB in a few seconds, which runs the
-        other workers' browsers and tests out of memory.
+        compiled by ``demo_compile_expression``.
     """
     marker = request.node.get_closest_marker("large_table")
     kind = "tall" if marker is None else marker.args[0]
@@ -194,10 +189,8 @@ def large_reader(
             cache_dir=cache_dir,
             cache_key=kind,
             compile_expression=demo_compile_expression,
-            copy_mode="never" if kind == "very_wide" else "background",
         )
-    yield reader
-    reader.close()
+    return reader
 
 
 @pytest.fixture

@@ -8,11 +8,6 @@ decides how they travel (HTTP, a pipe to a child process, and so on).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal
-
-# The state of the copy of the table that sorted and filtered reads read
-# their rows from, as one reader sees it (``LargeTableReader.copy_state``).
-CopyState = Literal["none", "waiting", "building", "ready", "failed"]
 
 _READ_KEYS = ("seq", "rows", "columns")
 _CANCEL_KEYS = ("seq",)
@@ -699,11 +694,6 @@ class ReadResponse:
     row_numbers : list[int]
         Position in the input (from 0) of each row read; without a sort or
         filter, ``list(range(*rows))``.
-    copy_state : CopyState
-        The state of the copy of the table when the read ended
-        (``LargeTableReader.copy_state``), so that the application can tell
-        while sorted and filtered reads are slow because the copy is not
-        ready.
     """
 
     seq: int
@@ -713,7 +703,6 @@ class ReadResponse:
     columns: tuple[ColumnInfo, ...]
     cells: list[list[str | None]]
     row_numbers: list[int]
-    copy_state: CopyState
 
     def to_json(self) -> dict[str, object]:
         """Return the response as a JSON object.
@@ -722,7 +711,7 @@ class ReadResponse:
         -------
         dict[str, object]
             ``{"seq", "total_rows", "total_columns", "rows", "columns",
-            "cells", "row_numbers", "copy_state"}``.
+            "cells", "row_numbers"}``.
         """
         return {
             "seq": self.seq,
@@ -732,7 +721,6 @@ class ReadResponse:
             "columns": [column.to_json() for column in self.columns],
             "cells": self.cells,
             "row_numbers": self.row_numbers,
-            "copy_state": self.copy_state,
         }
 
 
