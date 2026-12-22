@@ -1052,9 +1052,11 @@ columns of 100 million rows by 60 columns, at the 95th percentile; see
 - A sort scatters its rows over the table, and each one read from the
   input's large row groups decodes a whole page of every requested column
   (50 of the table's 60 here): about 1.2 seconds.
-- A filter that keeps few rows scatters them as a sort does: about 0.39
-  seconds when it keeps 0.1% of the rows, and about 0.74 when it keeps
-  0.01%. A filter that keeps 1% or more takes less than 0.3 seconds.
+- A filter depends on how far apart the rows it keeps are. Measured with
+  rows spread evenly over the whole table: about 0.39 seconds when it keeps
+  0.1% of the rows, about 0.74 when it keeps 0.01%, and less than 0.3 when
+  it keeps 1% or more. Rows kept next to each other are read as one slice,
+  however few they are.
 
 ### Cancelling
 
