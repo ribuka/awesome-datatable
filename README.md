@@ -1050,8 +1050,8 @@ columns of 100 million rows by 60 columns, at the 95th percentile; see
 `docs/spec.md`):
 
 - A sort scatters its rows over the table, and each one read from the
-  input's large row groups decodes a whole page of every column: about 1.2
-  seconds.
+  input's large row groups decodes a whole page of every requested column
+  (50 of the table's 60 here): about 1.2 seconds.
 - A filter that keeps few rows scatters them as a sort does: about 0.39
   seconds when it keeps 0.1% of the rows, and about 0.74 when it keeps
   0.01%. A filter that keeps 1% or more takes less than 0.3 seconds.
