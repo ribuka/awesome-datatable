@@ -1,3 +1,5 @@
+<img src="assets/logo.png" width="96" height="96" alt="awesome-datatable logo">
+
 # awesome-datatable
 
 A table of a polars `DataFrame` / `LazyFrame` that is filtered, sorted, and

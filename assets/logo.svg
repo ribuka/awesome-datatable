@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- A table cut in the shape of a funnel (filter) -->
+  <clipPath id="funnel">
+    <path d="M112 96H400Q428 96 411 119L315 251V420H197V251L101 119Q84 96 112 96Z"/>
+  </clipPath>
+  <rect width="512" height="512" rx="112" fill="#1a62d6"/>
+  <g clip-path="url(#funnel)">
+    <path fill="#ffd166" d="M60 60H197V166H60ZM211 60H301V166H211ZM315 60H452V166H315Z"/>
+    <path fill="#b9d6ff" d="M60 180H197V248H60ZM315 180H452V248H315Z"/>
+    <path fill="#fff" d="M211 180H301V248H211ZM211 262H301V330H211ZM211 344H301V420H211Z"/>
+  </g>
+</svg>
