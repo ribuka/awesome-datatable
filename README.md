@@ -34,11 +34,12 @@ uv add "awesome-datatable @ git+https://github.com/ribuka/awesome-datatable.git"
 ```sh
 uv sync
 uv run -m ruff check .
+uv run -m ty check
 uv run -m pytest
 uv run -m pytest -m e2e -n logical   # browser tests (needs Chrome)
 ```
 
-CI runs all three on every pull request to `main`; the browser tests run in
+CI runs all of them on every pull request to `main`; the browser tests run in
 a job of their own (`e2e`).
 
 Besides its default rules, ruff checks import order (`I`), pyupgrade (`UP`),
@@ -49,6 +50,10 @@ branches, 50 statements), stale `noqa` marks (`RUF100`), unused arguments
 `[tool.ruff.lint]` of `pyproject.toml` (`tests/test_lint_config.py`). Functions
 that were over the complexity limits before they were checked carry
 `# noqa: <codes>` on their `def` line.
+
+ty checks the types with every rule on by default except the ones turned off
+in `[tool.ty.rules]` of `pyproject.toml`, and in `[[tool.ty.overrides]]` for
+`benchmarks/`. A warning fails the check too.
 
 The template tests render the macros with a bare Jinja2 environment (the
 `render` and `fragment` fixtures of `tests/conftest.py`) and read the HTML

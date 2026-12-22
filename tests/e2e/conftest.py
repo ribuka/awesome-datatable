@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
@@ -57,7 +57,7 @@ def table_config(request: pytest.FixtureRequest) -> TableConfig:
 
 
 @contextmanager
-def _serve(app: Starlette) -> Iterator[str]:
+def _serve(app: Starlette) -> Generator[str]:
     """Serve an app with uvicorn in a background thread.
 
     The listening socket is bound before the server starts, so the port is

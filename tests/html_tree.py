@@ -58,7 +58,7 @@ class Element:
             return NotImplemented
         return (self.tag, self.attrs, self.children) == (other.tag, other.attrs, other.children)
 
-    __hash__ = None  # type: ignore[assignment]
+    __hash__ = None
 
     def __getitem__(self, name: str) -> str | None:
         """Return the value of attribute ``name``, which must be present.
@@ -99,7 +99,8 @@ class Element:
         list[str]
             The words of the ``class`` attribute.
         """
-        return (self.attrs.get("class") or "").split()
+        names = self.attrs.get("class")
+        return [] if names is None else names.split()
 
     @property
     def text(self) -> str:

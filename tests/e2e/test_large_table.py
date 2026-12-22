@@ -8,7 +8,7 @@ import re
 
 import pytest
 from large_demo_app import CANCEL_URL, READ_URL, TALL_ROWS, WIDE_COLUMNS
-from playwright.sync_api import Locator, Page, Request, Route, expect
+from playwright.sync_api import FloatRect, Locator, Page, Request, Route, expect
 from waiting import wait_for, wait_for_large_table
 
 pytestmark = pytest.mark.e2e
@@ -75,7 +75,7 @@ def _next_frames(page: Page) -> None:
     page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
 
 
-def _box(locator: Locator) -> dict[str, float]:
+def _box(locator: Locator) -> FloatRect:
     """Return the bounding box of an element, which must be shown."""
     box = locator.bounding_box()
     assert box is not None

@@ -515,7 +515,7 @@ def test_reader_rejects_invalid_arguments(
     with pytest.raises(ValueError, match="cache_key"):
         LargeTableReader(files, cache_dir=cache_dir, cache_key="key")
     with pytest.raises(TypeError, match="source"):
-        LargeTableReader(str(files[0]), cache_dir=cache_dir)  # type: ignore[arg-type]
+        LargeTableReader(str(files[0]), cache_dir=cache_dir)
 
 
 # Values of the category column of the summary table, and their rows.
@@ -833,7 +833,7 @@ def test_column_stats_marks_the_bins_in_the_range_as_the_data_table(
     )
     kind = "number" if name in {"int", "float"} else "datetime"
     state = TableState(
-        ranges={name: tuple(None if text is None else parse_bound(text, kind) for text in bounds)}  # type: ignore[dict-item]
+        ranges={name: tuple(None if text is None else parse_bound(text, kind) for text in bounds)}
     )
     expected = mark_histograms(count_histograms(stats_table, config), state, stats_table.schema)[name]
     assert isinstance(expected, Histogram)
@@ -849,9 +849,9 @@ def test_column_stats_marks_the_bins_in_the_range_as_the_data_table(
         item.in_filter for item in expected.bins
     ]
     unmarked = _stats(stats_reader, _position(stats_table, name))
-    assert all(item.in_filter for item in unmarked.histogram.bins)  # type: ignore[union-attr]
+    assert all(item.in_filter for item in unmarked.histogram.bins)
     assert [item.count for item in response.histogram.bins] == [
-        item.count for item in unmarked.histogram.bins  # type: ignore[union-attr]
+        item.count for item in unmarked.histogram.bins
     ]
 
 

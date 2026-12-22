@@ -705,7 +705,7 @@ class LargeTableReader:
             text=dict(filters.text),
             equals=dict(filters.equals),
             ranges=self._parse_ranges(filters.ranges),
-            nulls=dict(filters.nulls),  # type: ignore[arg-type]
+            nulls=dict(filters.nulls),
         )
 
     def _check_sort_column(self, name: str) -> None:

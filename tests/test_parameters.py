@@ -93,7 +93,7 @@ def test_parameter_lists_read_values_as_text() -> None:
     values = {"t.q__name": [Text("alp")]}
 
     assert parameter_lists(MultiValues(values)) == {"t.q__name": ["alp"]}
-    assert parameter_lists(values) == {"t.q__name": ["alp"]}  # type: ignore[arg-type]
+    assert parameter_lists(values) == {"t.q__name": ["alp"]}
 
 
 @pytest.mark.parametrize("shape", [LastValues, MultiValues])

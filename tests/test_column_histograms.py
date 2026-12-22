@@ -62,7 +62,8 @@ def test_every_column_is_counted_in_two_queries(
 
     def counted(self: pl.LazyFrame, *args: object, **kwargs: object) -> pl.DataFrame:
         calls.append(None)
-        return collect(self, *args, **kwargs)
+        # The arguments are passed on as they came; ty cannot match them to an overload.
+        return collect(self, *args, **kwargs)  # ty: ignore[no-matching-overload]
 
     monkeypatch.setattr(pl.LazyFrame, "collect", counted)
 

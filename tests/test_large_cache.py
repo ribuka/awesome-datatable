@@ -13,6 +13,7 @@ import polars as pl
 import pytest
 from polars.lazyframe.in_process import InProcessQuery
 
+from awesome_datatable import TableState
 from awesome_datatable_large import (
     CancelledResponse,
     ReadRequest,
@@ -462,7 +463,7 @@ def test_copy_mode_never_reads_the_table_even_with_a_copy(
 def test_an_unknown_copy_mode_is_rejected(files: list[Path], cache_dir: Path) -> None:
     """A ``copy_mode`` other than those of ``COPY_MODES`` raises ``ValueError``."""
     with pytest.raises(ValueError, match="copy_mode must be one of"):
-        LargeTableReader(files, cache_dir=cache_dir, copy_mode="always")  # type: ignore[arg-type]
+        LargeTableReader(files, cache_dir=cache_dir, copy_mode="always")
 
 
 def test_the_scan_of_the_copy_is_made_once_per_version_of_its_file(
@@ -758,11 +759,17 @@ class _HeldReader(LargeTableReader):
         self.holding = threading.Event()
         self.let_go = threading.Event()
 
-    def _read(self, request: ReadRequest, *rest: object) -> ReadResponse | None:
+    def _read(
+        self,
+        request: ReadRequest,
+        state: TableState | None,
+        expression: pl.Expr | None,
+        running: reader_module._Running,
+    ) -> ReadResponse | None:
         if request.seq == self.HELD_SEQ:
             self.holding.set()
             assert self.let_go.wait(10.0)
-        return super()._read(request, *rest)
+        return super()._read(request, state, expression, running)
 
 
 def _start_new_copy_while_a_read_runs(

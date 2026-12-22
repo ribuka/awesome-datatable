@@ -190,7 +190,7 @@ def test_table_config_rejects_invalid_settings(kwargs: dict[str, object], messag
         **kwargs,
     }
     with pytest.raises(ValueError, match=message):
-        TableConfig(**settings)  # type: ignore[arg-type]
+        TableConfig(**settings)
 
 
 def test_parse_state_reads_whether_only_the_parts_are_asked_for(config: TableConfig) -> None:

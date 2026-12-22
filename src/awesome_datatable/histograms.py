@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from itertools import pairwise
 from typing import Literal
 
@@ -263,10 +264,13 @@ def _in_bounds(
     if low is None and high is None:
         return [True] * len(bins)
     if kind == "float":
+        # The bounds of a float column are numbers: only a temporal column has datetime bounds.
+        assert not isinstance(low, datetime)
+        assert not isinstance(high, datetime)
         last = len(bins) - 1
         return [
-            (low is None or upper > low or (index == last and upper >= low))  # type: ignore[operator]
-            and (high is None or lower <= high)  # type: ignore[operator]
+            (low is None or upper > low or (index == last and upper >= low))
+            and (high is None or lower <= high)
             for index, (lower, upper) in enumerate(bins)
         ]
     edges = pl.DataFrame(
@@ -398,7 +402,7 @@ def count_column_histograms(
             minimum=lowers[0],
             maximum=uppers[-1],
             kind=kind,
-            edges=tuple(bins),  # type: ignore[arg-type]
+            edges=tuple(bins),
         )
     for index, name in enumerate(topped):
         pairs = sorted(

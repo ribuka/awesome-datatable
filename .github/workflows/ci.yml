@@ -37,6 +37,9 @@ jobs:
       - name: Lint
         run: uv run -m ruff check .
 
+      - name: Type check
+        run: uv run -m ty check
+
   test:
     name: Test
     runs-on: ubuntu-latest
