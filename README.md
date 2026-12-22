@@ -701,11 +701,17 @@ reach the table, since the defaults are declared on `.dt-root`. The defaults
 follow `prefers-color-scheme`; `data-dt-theme="light"` or `"dark"` on the
 container or an ancestor fixes the scheme.
 
+A page that is light only stays readable when the system is dark: while the
+dark scheme comes from `prefers-color-scheme` (no `data-dt-theme`), every body
+cell has the `--dt-bg` background, and the texts around the table (the footer,
+the limit notice, and `Loading…`) take the page's own text color instead of
+`--dt-fg` and `--dt-muted`.
+
 | Variable | Use |
 | --- | --- |
 | `--dt-fg`, `--dt-muted` | Text, and headers / the footer texts / locked rows / the limit notice. |
 | `--dt-border` | Lines between rows and between columns, and box borders. |
-| `--dt-bg` | Background of the pinned cells, which cover the cells scrolled under them. |
+| `--dt-bg` | Background of the pinned cells, which cover the cells scrolled under them, and of every body cell in the dark scheme taken from the system. |
 | `--dt-header-bg`, `--dt-row-hover-bg`, `--dt-row-selected-bg` | Header, hovered row, and selected row backgrounds. |
 | `--dt-accent`, `--dt-accent-soft` | Sort and filter marks, the chosen sort and null filter in a menu, the `Apply` icon, and the `Pin columns` switch while on; the background of the chosen null filter. |
 | `--dt-danger` | The `Clear` icon of a column menu. |
