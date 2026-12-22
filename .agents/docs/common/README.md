@@ -1,11 +1,11 @@
-<!-- source: ribuka/ddviz/.agents/docs/common/README.md @ 490dbe3597fe5a10c487bd5956c4df45f66e9c3f -->
+<!-- source: ribuka/ddviz/.agents/docs/common/README.md @ ee0c44d45653ddfb755248957181210a1357eb0f -->
 
 # Common agent docs
 
 Rules for the agent docs in this folder: what they may hold, and how other repositories copy them.
 
 - This folder holds nothing specific to one repository. Copy it to other repositories as-is, as a whole folder.
-- NEVER write here what belongs to one repository: its name, paths inside it (`tests/...`, `src/<package>/...`), Issue or PR numbers, or values measured and chosen in it (such as a pytest worker count).
+- Do not write here what belongs to one repository: its name, paths inside it (`tests/...`, `src/<package>/...`), Issue or PR numbers, or values measured and chosen in it (such as a pytest worker count).
 - Put a repository's own rules in files outside this folder, and link from them to the files here. Files here link only to each other.
 - In a copy, start each file with the line `<!-- source: <origin-repository>/.agents/docs/common/<file> @ <commit> -->`. The original files carry no such line.
-- To update a copy, take the diff against the original and commit it in the copy's repository as a normal commit. NEVER share these files through symbolic links.
+- To update a copy, take the diff against the original and commit it in the copy's repository as a normal commit. Do not share these files through symbolic links: the original's changes would then leave no history or pull request in the copy's repository.
