@@ -701,8 +701,8 @@
   margin: 0;
 }
 
-/* Cells have the row's background, so that the pinned cells cover what
-   scrolls under them. */
+/* The pinned cells have a background, so that they cover what scrolls under
+   them. */
 .dt-table tbody .dt-pinned {
   background: var(--dt-bg);
 }
@@ -802,6 +802,31 @@
 .dt-page-size select {
   padding: 0.1rem 0.25rem;
   font: inherit;
+}
+
+/* The dark defaults taken from the system say nothing about the page, which
+   may be light only. So the texts around the table, drawn on the page's
+   background, take the page's text color, and the parts with the table's own
+   text color have a background of the table's. The light scheme and a scheme
+   fixed by data-dt-theme, which the page chose to match itself, stay as
+   above. :where() keeps these rules as weak as those they replace, so the
+   backgrounds of the hovered and selected rows still win. */
+@media (prefers-color-scheme: dark) {
+  .dt-root:where([data-datatable]:not([data-dt-theme="light"], [data-dt-theme="light"] *, [data-dt-theme="dark"], [data-dt-theme="dark"] *)),
+  .dt-root:where([data-datatable]:not([data-dt-theme="light"], [data-dt-theme="light"] *, [data-dt-theme="dark"], [data-dt-theme="dark"] *))
+    :where(.dt-loading, .dt-limit, .dt-shape, .dt-selected-count, .dt-page-range, .dt-page-size) {
+    color: inherit;
+  }
+
+  .dt-root:where([data-datatable]:not([data-dt-theme="light"], [data-dt-theme="light"] *, [data-dt-theme="dark"], [data-dt-theme="dark"] *))
+    :where(.dt-chip, .dt-scroll) {
+    color: var(--dt-fg);
+  }
+
+  .dt-root:where([data-datatable]:not([data-dt-theme="light"], [data-dt-theme="light"] *, [data-dt-theme="dark"], [data-dt-theme="dark"] *))
+    :where(.dt-table) td {
+    background: var(--dt-bg);
+  }
 }
 
 /* Wrappers of parts that datatable.js swaps after a reload (the chips and a
