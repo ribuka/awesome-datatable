@@ -1263,6 +1263,12 @@ The large table looks like the htmx table through the same variables
   variable set on an ancestor does not reach them, since the defaults are
   declared on `.dt-root`. `data-dt-theme="light"` or `"dark"` works on the
   table's element or an ancestor and fixes the scheme.
+- A page that is light only stays readable when the system is dark, as with
+  the htmx table: while the dark scheme comes from `prefers-color-scheme` (no
+  `data-dt-theme`), the texts outside the boxes (the table's status line, and
+  the column index's count and error) take the page's own text color instead
+  of `--dt-muted` and `--dt-danger`, and the placeholder of the index's search
+  box takes `--dt-muted`.
 
 Two variables are its own, with defaults on `:where(.dt-large,
 .dt-large-column-index)`:

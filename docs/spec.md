@@ -436,6 +436,15 @@ ribuka/ddviz の Viewer が、列の索引の上の「足した列だけ表示�
     - 理由：Issue の対応の表で `--dt-accent`・`--dt-accent-soft` は「列の索引の移動の強調（#40）」に使い、ページが `--dt-accent` を上書きすると強調がその色系になることを確かめる。2-4 の強調は `--dt-accent-soft` だけで、`--dt-accent` の上書きが効かなかった。
   - 並べ替えとフィルタの印（2-6）はまだ無い。2-6 は、`--dt-accent` を使い、この規則とテストを通す形で書く。
 
+**明るいページで OS がダークモードのとき（#115）**
+
+- OS から取った暗い配色（`data-dt-theme` の指定なし）のときだけ、箱の外側の文字（`.dt-large-status`・`.dt-large-index-count`・`.dt-large-index-status`）はページの文字の色を受け継ぐ。明るい配色と `data-dt-theme` で固定した配色は変えない。方針は今の表（#105）と同じ。
+  - 理由：外側の文字はページの背景の上に載る。背景が白のページで直す前のコントラスト比は、件数と `Sorting…` が 2.50、エラーが 2.85 だった（WCAG 2 の AA は 4.5 以上）。
+  - エラーの文字もこのときは赤でなくなる。理由：白と `#0d1117` の両方の上で 4.5 以上になる色は無い（両者のコントラスト比が 18.9 で、間の色はよくても 4.35）。
+- 本体のセルには背景をつけない（今の表とは違う）。理由：`.dt-large-scroll` と `.dt-large-index-list` が `--dt-bg` の背景を持ち、箱の中の文字は直す前から 4.5 以上だった。
+- 列の索引の検索欄の placeholder は、このときだけ `--dt-muted` にする。理由：ブラウザの既定の灰色は `--dt-bg` の暗い値の上で 4.11 だった。
+- ルートの `color` の規則は `.dt-root` と `.dt-large`（`.dt-large-column-index`）の 2 つのクラスで選ぶ。理由：`datatable.css` の `.dt-root { color: var(--dt-fg); }` が後に来ても勝つため。
+
 **検査**
 
 - `tests/test_large_css.py`：CSS を正規表現で読む（コメントを先に取り除く。新しい依存を足さない）。
@@ -445,6 +454,7 @@ ribuka/ddviz の Viewer が、列の索引の上の「足した列だけ表示�
   - 既定値の塊の外に色を直接書いていないこと。テストが働くことを、色を直書きした CSS の文字列（`pytest.mark.parametrize`）が見つかり、変数・許す語・既定値の塊・コメントは見つからないことでも確かめる。
 - `tests/e2e/test_large_theme.py`：デモの `/theme`（`tests/e2e/large_demo_app.py`。今の表の `assets`・`container`・`fragment` のマクロで `demo_app` の表を最初の断片つきで描き、その下に大規模用の表。今の表のデモ `demo_app.py` は変えない）で、明るい配色・暗い配色（`page.emulate_media(color_scheme="dark")`）・明るい配色のブラウザで `data-dt-theme="dark"`・暗い配色のブラウザで `data-dt-theme="light"` のそれぞれで、今の表と大規模用の表の見出しのセルの `color`・`background-color`・`border-bottom-color`・`font-size` と値のセルの `color` が同じこと（見出しの背景で配色が切り替わったことも確かめる）。ページの CSS で `.dt-root { --dt-accent: rgb(200, 0, 0); --dt-header-bg: rgb(0, 100, 0); }` を足すと、両方の見出しの背景が `rgb(0, 100, 0)`、今の表の並べ替えの印と大規模用の表の移動の強調の下線が `rgb(200, 0, 0)` になること。
   - [auto] 計算した値で比べる。理由：変数の値が同じでも使い所がずれると見た目が違う。目で見る確かめは Issue の Post-merge checks。
+- `tests/e2e/test_large_dark_scheme.py`：背景が白、文字が黒のページで、暗い配色のときに、表・列の索引・列のメニュー・状態の表示の文字のコントラスト比（`tests/e2e/contrast.py`）がどれも 4.5 以上なこと。明るい配色と `data-dt-theme` の各組み合わせで、文字の色が既定値のままなこと。
 
 ## 並べ替えとフィルタのキャッシュ
 

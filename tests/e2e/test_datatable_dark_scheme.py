@@ -9,15 +9,13 @@ scheme keep their own look.
 from __future__ import annotations
 
 import pytest
+from contrast import WHITE_PAGE, unreadable_texts
 from datatable_menu import apply_column_menu, choose_null_filter, open_column_menu
 from playwright.sync_api import Locator, Page, expect
 
 # Two of the three rows per page, so that the page number input is shown.
 pytestmark = [pytest.mark.e2e, pytest.mark.table_config(page_size=2)]
 
-# Contrast that WCAG 2 asks of normal text (level AA).
-READABLE_CONTRAST = 4.5
-WHITE_PAGE = "body { background: rgb(255, 255, 255); color: rgb(0, 0, 0); }"
 TRANSPARENT = "rgba(0, 0, 0, 0)"
 # Defaults of the dark scheme: --dt-bg, --dt-row-hover-bg, and --dt-row-selected-bg.
 DARK_BG = "rgb(13, 17, 23)"
@@ -26,39 +24,6 @@ DARK_SELECTED_BG = "rgb(27, 42, 64)"
 # Defaults of --dt-fg and --dt-muted.
 LIGHT_TEXTS = ("rgb(31, 35, 40)", "rgb(95, 107, 122)")
 DARK_TEXTS = ("rgb(230, 237, 243)", "rgb(154, 165, 177)")
-
-# Shown texts of the table whose contrast with the closest opaque background
-# under them is below the limit, as "text (contrast)". Disabled controls are
-# left out: the browser grays them out.
-UNREADABLE_TEXTS = """(root, limit) => {
-  const channels = (color) => color.match(/[\\d.]+/g).map(Number);
-  const luminance = (color) => {
-    const [r, g, b] = channels(color).slice(0, 3).map((value) => {
-      const part = value / 255;
-      return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  };
-  const backgroundUnder = (element) => {
-    for (let node = element; node; node = node.parentElement) {
-      const color = getComputedStyle(node).backgroundColor;
-      const [, , , alpha = 1] = channels(color);
-      if (alpha === 1) return color;
-    }
-    throw new Error("no opaque background");
-  };
-  const found = [];
-  const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  while (texts.nextNode()) {
-    const text = texts.currentNode.textContent.trim();
-    const element = texts.currentNode.parentElement;
-    if (!text || !element.checkVisibility() || element.closest(":disabled, select")) continue;
-    const pair = [getComputedStyle(element).color, backgroundUnder(element)].map(luminance);
-    const contrast = (Math.max(...pair) + 0.05) / (Math.min(...pair) + 0.05);
-    if (contrast < limit) found.push(`${text} (${contrast.toFixed(2)})`);
-  }
-  return found;
-}"""
 
 
 def _open(page: Page, url: str, scheme: str = "dark") -> Locator:
@@ -117,7 +82,7 @@ def test_every_text_is_readable(page: Page, server_url: str) -> None:
     expect(table.locator(".dt-page-jump")).to_be_visible()
     page.mouse.move(0, 0)
 
-    assert table.evaluate(UNREADABLE_TEXTS, READABLE_CONTRAST) == []
+    assert unreadable_texts(table) == []
 
 
 def test_loading_text_is_readable(page: Page, server_url: str) -> None:
@@ -125,7 +90,7 @@ def test_loading_text_is_readable(page: Page, server_url: str) -> None:
     table = _open(page, server_url)
     table.evaluate("""root => { root.innerHTML = '<p class="dt-loading">Loading…</p>'; }""")
 
-    assert table.evaluate(UNREADABLE_TEXTS, READABLE_CONTRAST) == []
+    assert unreadable_texts(table) == []
 
 
 @pytest.mark.parametrize(
