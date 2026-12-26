@@ -726,3 +726,32 @@
 .dt-large-filter-clear:focus-visible {
   background: var(--dt-accent-soft);
 }
+
+/* The dark defaults taken from the system say nothing about the page, which
+   may be light only. So the texts outside the boxes, drawn on the page's
+   background, take the page's text color (also the errors: no red is
+   readable on both a light and a dark page), and the boxes, which have a
+   background of their own, keep the table's. The light scheme and a scheme
+   fixed by data-dt-theme, which the page chose to match itself, stay as
+   above. The root is matched by two classes, so that this wins over the
+   color of .dt-root also when datatable.css comes last; :where() keeps the
+   other rules as weak as those they replace. */
+@media (prefers-color-scheme: dark) {
+  .dt-root:is(.dt-large, .dt-large-column-index):where(:not([data-dt-theme="light"], [data-dt-theme="light"] *, [data-dt-theme="dark"], [data-dt-theme="dark"] *)) {
+    color: inherit;
+  }
+
+  :where(.dt-root:not([data-dt-theme="light"], [data-dt-theme="light"] *, [data-dt-theme="dark"], [data-dt-theme="dark"] *)) > :is(.dt-large-status, .dt-large-index-count, .dt-large-index-status) {
+    color: inherit;
+  }
+
+  :where(.dt-root:not([data-dt-theme="light"], [data-dt-theme="light"] *, [data-dt-theme="dark"], [data-dt-theme="dark"] *)) > :is(.dt-large-scroll, .dt-large-index-list) {
+    color: var(--dt-fg);
+  }
+
+  /* The browser's own gray is for a light box; Firefox also fades it. */
+  :where(.dt-root:not([data-dt-theme="light"], [data-dt-theme="light"] *, [data-dt-theme="dark"], [data-dt-theme="dark"] *)) > .dt-large-index-search::placeholder {
+    color: var(--dt-muted);
+    opacity: 1;
+  }
+}

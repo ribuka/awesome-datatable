@@ -27,14 +27,20 @@ UNREADABLE_TEXTS = """(root, limit) => {
     throw new Error("no opaque background");
   };
   const found = [];
+  const check = (text, element, color) => {
+    if (!text.trim() || !element.checkVisibility() || element.closest(":disabled, select")) return;
+    const pair = [color, backgroundUnder(element)].map(luminance);
+    const contrast = (Math.max(...pair) + 0.05) / (Math.min(...pair) + 0.05);
+    if (contrast < limit) found.push(`${text.trim()} (${contrast.toFixed(2)})`);
+  };
   const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   while (texts.nextNode()) {
-    const text = texts.currentNode.textContent.trim();
     const element = texts.currentNode.parentElement;
-    if (!text || !element.checkVisibility() || element.closest(":disabled, select")) continue;
-    const pair = [getComputedStyle(element).color, backgroundUnder(element)].map(luminance);
-    const contrast = (Math.max(...pair) + 0.05) / (Math.min(...pair) + 0.05);
-    if (contrast < limit) found.push(`${text} (${contrast.toFixed(2)})`);
+    check(texts.currentNode.textContent, element, getComputedStyle(element).color);
+  }
+  for (const input of root.querySelectorAll("input:not([type=checkbox], [type=radio])")) {
+    const pseudo = input.value === "" ? "::placeholder" : null;
+    check(input.value || input.placeholder, input, getComputedStyle(input, pseudo).color);
   }
   return found;
 }"""
@@ -51,8 +57,9 @@ def unreadable_texts(root: Locator) -> list[str]:
     Returns
     -------
     list[str]
-        ``text (contrast)`` for each text whose contrast with the closest
-        opaque background under it is below ``READABLE_CONTRAST``. Disabled
-        controls are left out: the browser grays them out.
+        ``text (contrast)`` for each text, also the value or the placeholder
+        of an input, whose contrast with the closest opaque background under
+        it is below ``READABLE_CONTRAST``. Disabled controls are left out:
+        the browser grays them out.
     """
     return root.evaluate(UNREADABLE_TEXTS, READABLE_CONTRAST)
