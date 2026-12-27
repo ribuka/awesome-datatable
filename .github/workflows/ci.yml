@@ -61,8 +61,14 @@ jobs:
         run: uv run -m pytest
 
   e2e:
-    name: E2E
+    name: E2E (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
+
+    strategy:
+      # The other shard still runs to its end when one fails.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
 
     steps:
       - uses: actions/checkout@v6
@@ -86,12 +92,13 @@ jobs:
 
       # One worker per logical CPU of the runner (-n logical).
       - name: E2E test
-        run: uv run -m pytest -m e2e -n logical --tracing retain-on-failure
+        run: uv run -m pytest -m e2e --shard ${{ matrix.shard }}/${{ strategy.job-total }} -n logical --tracing retain-on-failure
 
       - name: Upload Playwright traces
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-traces
+          # A run cannot upload two artifacts of the same name.
+          name: playwright-traces-${{ matrix.shard }}
           path: test-results/
           if-no-files-found: ignore

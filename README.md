@@ -41,8 +41,11 @@ uv run -m pytest
 uv run -m pytest -m e2e -n 4   # browser tests (needs Chrome)
 ```
 
-CI runs all of them on every pull request to `main`; the browser tests run in
-a job of their own (`e2e`).
+CI runs all of them on every pull request to `main`; the browser tests are
+split into two jobs that run at the same time (`E2E (1/2)` and `E2E (2/2)`).
+Each job runs one half with `--shard I/N` (`tests/conftest.py`), which deals
+the selected tests out to N shards in turn and runs only the I-th; without it,
+pytest runs all of them.
 
 Besides its default rules, ruff checks import order (`I`), pyupgrade (`UP`),
 bugbear (`B`), NumPy-style docstrings (`D`), type hints (`ANN`), the
