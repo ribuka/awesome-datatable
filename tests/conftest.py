@@ -1,4 +1,8 @@
-"""Fixtures of the data table tests: a small frame of every column type and its templates."""
+"""Shared setup of the tests.
+
+The fixtures of the data table tests (a small frame of every column type and its
+templates), and the ``--shard`` option, which runs one part of the selected tests.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +13,7 @@ import polars as pl
 import pytest
 from html_tree import Element, Render, parse_html
 from jinja2 import Environment, select_autoescape
+from shards import parse_shard, split_shard
 
 from awesome_datatable import (
     ColumnConfig,
@@ -16,6 +21,38 @@ from awesome_datatable import (
     TableView,
     configure_environment,
 )
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Add ``--shard I/N``, which runs the I-th of N parts of the selected tests."""
+    parser.addoption(
+        "--shard",
+        metavar="I/N",
+        help="deal the selected tests out to N shards in turn and run only the I-th shard",
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Refuse a wrong ``--shard`` before any test is collected.
+
+    Under xdist only the workers collect, so an error raised there would not end
+    the run as a usage error.
+    """
+    value = config.getoption("shard")
+    if value is not None:
+        parse_shard(value)
+
+
+# Last, to number the tests that `-m` and `-k` left.
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Deselect the tests of the shards other than the one ``--shard`` names."""
+    value = config.getoption("shard")
+    if value is None:
+        return
+    kept, rest = split_shard(items, *parse_shard(value))
+    config.hook.pytest_deselected(items=rest)
+    items[:] = kept
 
 
 @pytest.fixture
