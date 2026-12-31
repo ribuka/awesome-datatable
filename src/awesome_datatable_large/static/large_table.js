@@ -1297,24 +1297,6 @@ export function mountLargeTable(root, options) {
       return;
     }
     menuPlaced = placed;
-    moveMenu((box) => {
-      const below = anchor.bottom + MENU_GAP_PX;
-      const above = anchor.top - MENU_GAP_PX - box.height;
-      const fitsBelow = below + box.height <= height - MENU_MARGIN_PX;
-      return { left: anchor.left, top: fitsBelow || above < MENU_MARGIN_PX ? below : above };
-    });
-  }
-
-  /**
-   * Move the open menu to a place, or as near to it as the whole menu is
-   * inside the window's margin, and keep it inside however it grows there.
-   *
-   * @param {(box: DOMRect) => {left: number, top: number}} choose Return the
-   *   place wanted for the menu, given where it is and its whole size.
-   */
-  function moveMenu(choose) {
-    const width = document.documentElement.clientWidth;
-    const height = document.documentElement.clientHeight;
     // Measure the menu without the limits of its last place, keeping where it
     // is scrolled (a higher menu would pull it back).
     const scrolled = menu.scrollTop;
@@ -1322,9 +1304,13 @@ export function mountLargeTable(root, options) {
     menu.style.maxHeight = "";
     fitMenuName();
     const box = menu.getBoundingClientRect();
-    const wanted = choose(box);
-    const left = Math.max(MENU_MARGIN_PX, Math.min(wanted.left, width - box.width - MENU_MARGIN_PX));
-    const top = Math.max(MENU_MARGIN_PX, Math.min(wanted.top, height - box.height - MENU_MARGIN_PX));
+    const left = Math.max(MENU_MARGIN_PX, Math.min(anchor.left, width - box.width - MENU_MARGIN_PX));
+    let top = anchor.bottom + MENU_GAP_PX;
+    if (top + box.height > height - MENU_MARGIN_PX) {
+      const above = anchor.top - MENU_GAP_PX - box.height;
+      top = above >= MENU_MARGIN_PX ? above : height - box.height - MENU_MARGIN_PX;
+    }
+    top = Math.max(MENU_MARGIN_PX, top);
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
     menu.style.maxWidth = `min(var(--dt-menu-max-width), ${width - MENU_MARGIN_PX - left}px)`;
@@ -1908,17 +1894,8 @@ export function mountLargeTable(root, options) {
    * menu under its button and inside the window, when the window resizes.
    */
   function onWindowResize() {
-    if (!menu.matches(":popover-open")) {
-      return;
-    }
-    menuPlaced = null;
-    if (menuAnchor === null) {
-      // The column is out of view: the menu stays, moved only as far as the
-      // new window needs.
-      moveMenu((box) => box);
-    } else {
-      placeMenu();
-    }
+    fitMenuName();
+    placeMenu();
   }
 
   /**

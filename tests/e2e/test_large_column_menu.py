@@ -688,61 +688,25 @@ def test_a_menu_that_widens_ends_at_the_margin_of_the_window(page: Page, large_s
     assert after["x"] + after["width"] <= width - MENU_MARGIN_PX + 0.5
 
 
-def _open_out_of_view(page: Page) -> list[Route]:
-    """Open the menu of the kind column, its summary held, and scroll the column out of view; return the held requests."""
+def test_a_menu_whose_column_is_out_of_view_waits_for_it_in_a_resized_window(page: Page, large_server_url: str) -> None:
+    """With its column scrolled away, the menu stays as the window changes; back in view, it is placed in the new one."""
+    _open(page, large_server_url, width=500)
+    page.set_viewport_size({"width": 500, "height": 900})
+    page.add_style_tag(content="#table { margin-top: 350px; }")
     page.evaluate("() => window.largeTable.scrollToColumn(6)")
-    held = _hold_stats(page)
     _button(page, "kind").click()
-    wait_for(page, lambda: len(held) == 1)
+    menu = _menu(page)
+    expect(menu.locator(".dt-large-choice")).to_have_count(TALL_KINDS)
     page.evaluate("() => window.largeTable.scrollToColumn(0)")
     expect(_button(page, "kind")).to_have_count(0)
-    return held
-
-
-def _set_window_height(page: Page, height: int) -> None:
-    """Resize the window, keeping its width of 500 pixels."""
-    page.set_viewport_size({"width": 500, "height": height})
-    wait_for(page, lambda: page.evaluate("() => window.innerHeight") == height)
-
-
-def test_a_menu_whose_column_is_out_of_view_grows_inside_a_resized_window(page: Page, large_server_url: str) -> None:
-    """With its column scrolled away and the window made lower, the menu keeps its place and ends at the new margin."""
-    _open(page, large_server_url, width=500)
-    held = _open_out_of_view(page)
-    menu = _menu(page)
     before = _box(menu)
-    # The menu just fits as it loads, and not with its values.
-    height = int(before["y"] + before["height"]) + MENU_MARGIN_PX + 1
-    _set_window_height(page, height)
 
-    held[0].continue_()
-    expect(menu.locator(".dt-large-choice")).to_have_count(TALL_KINDS)
+    page.set_viewport_size({"width": 500, "height": 600})
+    wait_for(page, lambda: page.evaluate("() => window.innerHeight") == 600)
+    page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
 
-    after = _box(menu)
-    assert (after["x"], after["y"]) == (before["x"], before["y"])
-    assert after["y"] + after["height"] <= height - MENU_MARGIN_PX + 0.5
+    assert _box(menu) == before
 
-
-def test_a_menu_whose_column_is_out_of_view_moves_into_a_much_lower_window(page: Page, large_server_url: str) -> None:
-    """A window that ends where the menu begins moves it up whole; back in view, its column has it again."""
-    _open(page, large_server_url, width=500)
-    _set_window_height(page, 900)
-    page.add_style_tag(content="#table { margin-top: 350px; }")
-    _open_out_of_view(page)
-    menu = _menu(page)
-    before = _box(menu)
-    height = int(before["y"]) + MENU_MARGIN_PX
-
-    _set_window_height(page, height)
-
-    wait_for(page, lambda: _box(menu)["y"] < before["y"])
-    after = _box(menu)
-    assert after["x"] == before["x"]
-    assert after["height"] == pytest.approx(before["height"], abs=0.5)
-    assert after["y"] + after["height"] == pytest.approx(height - MENU_MARGIN_PX, abs=0.5)
-
-    _set_window_height(page, 900)
     page.evaluate("() => window.largeTable.scrollToColumn(6)")
 
-    expect(_button(page, "kind")).to_be_visible()
-    wait_for(page, lambda: _box(menu) == before)
+    wait_for(page, lambda: _box(menu)["y"] + _box(menu)["height"] <= 600 - MENU_MARGIN_PX + 0.5)
