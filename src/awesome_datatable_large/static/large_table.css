@@ -530,12 +530,16 @@
   opacity: var(--dt-histogram-out-opacity);
 }
 
-/* The largest value moves under the smallest when both do not fit. */
+/* The largest value moves under the smallest when both do not fit; the room
+   of the two lines is always kept, so that the menu knows its height before
+   the summary arrives. */
 .dt-large-ticks {
   display: flex;
   flex-wrap: wrap;
+  align-content: flex-start;
   justify-content: space-between;
   gap: 0 0.5rem;
+  min-height: 2lh;
   color: var(--dt-muted);
   font-variant-numeric: tabular-nums;
 }

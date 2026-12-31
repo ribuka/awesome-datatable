@@ -412,27 +412,15 @@ function histogramElement(name, histogram) {
 }
 
 /**
- * Return an unseen element as large as a column's histogram, which keeps its
- * room in the menu while the summary loads. Longer smallest and largest
- * values than expected still take one more line.
+ * Return an unseen element as high as a histogram, which keeps its room in
+ * the menu while the summary loads (the CSS sets the height of both parts,
+ * whatever the smallest and largest values are).
  *
- * @param {{type: string, filter: string | null}} column The column.
  * @returns {HTMLElement} The `.dt-large-histogram-room` element.
  */
-function histogramRoom(column) {
+function histogramRoom() {
   const box = element("div", "dt-large-histogram-room", { "aria-hidden": "true" });
-  const ticks = element("div", "dt-large-ticks");
-  // The smallest and largest of datetimes take two lines, of others mostly one.
-  let sample = "0";
-  if (column.filter === "datetime") {
-    sample = column.type === "date" ? "0000-00-00" : "0000-00-00 00:00:00";
-  }
-  for (let end = 0; end < 2; end += 1) {
-    const tick = element("span", "");
-    tick.textContent = sample;
-    ticks.append(tick);
-  }
-  box.append(element("div", "dt-large-bins"), ticks);
+  box.append(element("div", "dt-large-bins"), element("div", "dt-large-ticks"));
   return box;
 }
 
@@ -1312,7 +1300,8 @@ export function mountLargeTable(root, options) {
     // Measure the menu without the limits of its last place, keeping where it
     // is scrolled (a higher menu would pull it back).
     const scrolled = menu.scrollTop;
-    liftMenuLimits();
+    menu.style.maxWidth = "";
+    menu.style.maxHeight = "";
     fitMenuName();
     const box = menu.getBoundingClientRect();
     const left = Math.max(MENU_MARGIN_PX, Math.min(anchor.left, width - box.width - MENU_MARGIN_PX));
@@ -1324,15 +1313,21 @@ export function mountLargeTable(root, options) {
     top = Math.max(MENU_MARGIN_PX, top);
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
-    menu.style.maxWidth = `min(var(--dt-menu-max-width), ${width - MENU_MARGIN_PX - left}px)`;
-    menu.style.maxHeight = `${height - MENU_MARGIN_PX - top}px`;
+    limitMenu(left, top);
     menu.scrollTop = scrolled;
   }
 
-  /** Let the menu be as large as the style sheet allows, wherever it is placed. */
-  function liftMenuLimits() {
-    menu.style.maxWidth = "";
-    menu.style.maxHeight = "";
+  /**
+   * Keep the menu, however it grows, inside the window's margin.
+   *
+   * @param {number} left Left edge of the menu in the window.
+   * @param {number} top Top edge of the menu in the window.
+   */
+  function limitMenu(left, top) {
+    const width = Math.max(0, document.documentElement.clientWidth - MENU_MARGIN_PX - left);
+    const height = Math.max(0, document.documentElement.clientHeight - MENU_MARGIN_PX - top);
+    menu.style.maxWidth = `min(var(--dt-menu-max-width), ${width}px)`;
+    menu.style.maxHeight = `${height}px`;
   }
 
   /**
@@ -1626,7 +1621,7 @@ export function mountLargeTable(root, options) {
     } else {
       const loading = element("div", "dt-large-stats-loading", { role: "status" });
       loading.textContent = "Loading…";
-      parts.push(loading, histogramRoom(column));
+      parts.push(loading, histogramRoom());
     }
     body.replaceChildren(...parts);
     const list = menu.querySelector(".dt-large-choices");
@@ -1911,10 +1906,13 @@ export function mountLargeTable(root, options) {
    * menu under its button and inside the window, when the window resizes.
    */
   function onWindowResize() {
+    if (!menu.matches(":popover-open")) {
+      return;
+    }
     if (menuAnchor === null) {
-      // The column is out of view: the menu stays, without the limits that
-      // the old window set.
-      liftMenuLimits();
+      // The column is out of view: the menu stays, inside the new window.
+      const box = menu.getBoundingClientRect();
+      limitMenu(box.left, box.top);
       fitMenuName();
       return;
     }

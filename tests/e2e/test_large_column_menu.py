@@ -586,9 +586,21 @@ def test_a_new_filter_leaves_the_menu_where_it_is(page: Page, large_server_url: 
     assert _box(menu) == pytest.approx(before, abs=1)
 
 
-@pytest.mark.parametrize("name", ["value", "time"])
-def test_a_loading_menu_is_as_high_as_with_a_histogram(page: Page, large_server_url: str, name: str) -> None:
-    """While loading, the summary part keeps the room of the histogram, unseen and hidden from screen readers."""
+@pytest.mark.parametrize(
+    ("name", "ends"),
+    [
+        pytest.param("value", None, id="short-numbers"),
+        pytest.param("row", ("1700000000000", "1800000000000"), id="long-numbers"),
+        pytest.param("time", None, id="datetimes"),
+    ],
+)
+def test_a_loading_menu_is_as_high_as_with_a_histogram(
+    page: Page, large_server_url: str, name: str, ends: tuple[str, str] | None
+) -> None:
+    """While loading, the summary part keeps the room of the histogram, unseen and hidden from screen readers.
+
+    ``ends`` replaces the smallest and largest value of the answer.
+    """
     _open(page, large_server_url)
     held = _hold_stats(page)
     _button(page, name).click()
@@ -600,7 +612,10 @@ def test_a_loading_menu_is_as_high_as_with_a_histogram(page: Page, large_server_
     expect(room).to_have_css("visibility", "hidden")
     expect(room).to_have_attribute("aria-hidden", "true")
 
-    held[0].continue_()
+    answer = held[0].fetch().json()
+    if ends is not None:
+        answer["histogram"]["minimum"], answer["histogram"]["maximum"] = ends
+    held[0].fulfill(json=answer)
     expect(part.locator(".dt-large-histogram")).to_be_visible()
 
     assert _box(part)["height"] == pytest.approx(loading["height"], abs=1)
@@ -669,3 +684,27 @@ def test_a_menu_that_widens_ends_at_the_margin_of_the_window(page: Page, large_s
     after = _box(menu)
     assert after["x"] == before["x"]
     assert after["x"] + after["width"] <= width - MENU_MARGIN_PX + 0.5
+
+
+def test_a_menu_whose_column_is_out_of_view_grows_inside_a_resized_window(page: Page, large_server_url: str) -> None:
+    """With its column scrolled away and the window made lower, the menu keeps its place and ends at the new margin."""
+    _open(page, large_server_url, width=500)
+    page.evaluate("() => window.largeTable.scrollToColumn(6)")
+    held = _hold_stats(page)
+    _button(page, "kind").click()
+    menu = _menu(page)
+    wait_for(page, lambda: len(held) == 1)
+    page.evaluate("() => window.largeTable.scrollToColumn(0)")
+    expect(_button(page, "kind")).to_have_count(0)
+    before = _box(menu)
+    # The menu just fits as it loads, and not with its values.
+    height = int(before["y"] + before["height"]) + MENU_MARGIN_PX + 1
+    page.set_viewport_size({"width": 500, "height": height})
+    wait_for(page, lambda: page.evaluate("() => window.innerHeight") == height)
+
+    held[0].continue_()
+    expect(menu.locator(".dt-large-choice")).to_have_count(TALL_KINDS)
+
+    after = _box(menu)
+    assert (after["x"], after["y"]) == (before["x"], before["y"])
+    assert after["y"] + after["height"] <= height - MENU_MARGIN_PX + 0.5
