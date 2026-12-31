@@ -1153,7 +1153,8 @@ app.mount("/static/large", StaticFiles(directory=STATIC_DIR), name="large")
   open at a time: a click on another column's button moves it there, and
   the open column's button, a click outside, or Esc closes it. The menu
   follows its column as the table scrolls, and stays where it is while the
-  column is out of view. While its button and the window do not move, the
+  column is out of view (a smaller window moves it only as far as it needs
+  to be inside). While its button and the window do not move, the
   menu does not either: a summary that arrives (or fails) leaves its top
   left corner, and so the sort buttons, in place. A menu that grows then
   ends 8px from the edges of the window and scrolls inside.

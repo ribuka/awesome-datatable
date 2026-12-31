@@ -530,9 +530,9 @@
   opacity: var(--dt-histogram-out-opacity);
 }
 
-/* The largest value moves under the smallest when both do not fit; the room
-   of the two lines is always kept, so that the menu knows its height before
-   the summary arrives. */
+/* The largest value moves under the smallest when both do not fit. Each is
+   on one line and the room of the two lines is always kept, so that the menu
+   knows its height before the summary arrives. */
 .dt-large-ticks {
   display: flex;
   flex-wrap: wrap;
@@ -542,6 +542,10 @@
   min-height: 2lh;
   color: var(--dt-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.dt-large-ticks > * {
+  white-space: nowrap;
 }
 
 .dt-large-ticks > :last-child {
