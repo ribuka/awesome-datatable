@@ -493,12 +493,18 @@
 
 /* The column's distribution: a histogram with its smallest and largest
    value, or bars of the most frequent values (as the htmx table draws them
-   under the column names). Bins and values outside the filter are faded. */
+   under the column names). Bins and values outside the filter are faded.
+   While the summary loads, an unseen element keeps the histogram's room. */
 .dt-large-histogram,
+.dt-large-histogram-room,
 .dt-large-top-values {
   width: var(--dt-histogram-width);
   margin: 0;
   font-size: 0.8em;
+}
+
+.dt-large-histogram-room {
+  visibility: hidden;
 }
 
 .dt-large-bins {
@@ -524,14 +530,22 @@
   opacity: var(--dt-histogram-out-opacity);
 }
 
-/* The largest value moves under the smallest when both do not fit. */
+/* The largest value moves under the smallest when both do not fit. Each is
+   on one line and the room of the two lines is always kept, so that the menu
+   knows its height before the summary arrives. */
 .dt-large-ticks {
   display: flex;
   flex-wrap: wrap;
+  align-content: flex-start;
   justify-content: space-between;
   gap: 0 0.5rem;
+  min-height: 2lh;
   color: var(--dt-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.dt-large-ticks > * {
+  white-space: nowrap;
 }
 
 .dt-large-ticks > :last-child {

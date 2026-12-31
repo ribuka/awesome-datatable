@@ -412,6 +412,19 @@ function histogramElement(name, histogram) {
 }
 
 /**
+ * Return an unseen element as high as a histogram, which keeps its room in
+ * the menu while the summary loads (the CSS sets the height of both parts,
+ * whatever the smallest and largest values are).
+ *
+ * @returns {HTMLElement} The `.dt-large-histogram-room` element.
+ */
+function histogramRoom() {
+  const box = element("div", "dt-large-histogram-room", { "aria-hidden": "true" });
+  box.append(element("div", "dt-large-bins"), element("div", "dt-large-ticks"));
+  return box;
+}
+
+/**
  * Return the bars of the most frequent values, TOP_VALUES at most, and the
  * rows of the other values.
  *
@@ -675,6 +688,9 @@ export function mountLargeTable(root, options) {
   let menuColumn = null;
   let menuAnchor = null;
   let pressedOpen = null;
+  // Where the button was and how large the window was as the menu was last
+  // placed (null: place it anew): while both are the same, the menu stays.
+  let menuPlaced = null;
   // Whether the open menu shows its column's whole name (when the name is
   // cut): kept while the menu is drawn again, put back to one line as a menu
   // opens.
@@ -1263,6 +1279,11 @@ export function mountLargeTable(root, options) {
   /**
    * Put the column menu under its button, or above it when there is no room
    * below, and always inside the window (as the htmx table's menus).
+   *
+   * While the button and the window are as they were when the menu was last
+   * placed, it stays: a summary that arrives must not move the buttons being
+   * pressed. A menu that grows meanwhile ends at the window's margin and
+   * scrolls inside.
    */
   function placeMenu() {
     if (menuAnchor === null || !menu.matches(":popover-open")) {
@@ -1271,6 +1292,17 @@ export function mountLargeTable(root, options) {
     const anchor = menuAnchor.getBoundingClientRect();
     const width = document.documentElement.clientWidth;
     const height = document.documentElement.clientHeight;
+    const placed = [anchor.left, anchor.top, anchor.bottom, width, height];
+    if (menuPlaced !== null && placed.every((value, index) => value === menuPlaced[index])) {
+      return;
+    }
+    menuPlaced = placed;
+    // Measure the menu without the limits of its last place, keeping where it
+    // is scrolled (a higher menu would pull it back).
+    const scrolled = menu.scrollTop;
+    menu.style.maxWidth = "";
+    menu.style.maxHeight = "";
+    fitMenuName();
     const box = menu.getBoundingClientRect();
     const left = Math.max(MENU_MARGIN_PX, Math.min(anchor.left, width - box.width - MENU_MARGIN_PX));
     let top = anchor.bottom + MENU_GAP_PX;
@@ -1278,8 +1310,12 @@ export function mountLargeTable(root, options) {
       const above = anchor.top - MENU_GAP_PX - box.height;
       top = above >= MENU_MARGIN_PX ? above : height - box.height - MENU_MARGIN_PX;
     }
+    top = Math.max(MENU_MARGIN_PX, top);
     menu.style.left = `${left}px`;
-    menu.style.top = `${Math.max(MENU_MARGIN_PX, top)}px`;
+    menu.style.top = `${top}px`;
+    menu.style.maxWidth = `min(var(--dt-menu-max-width), ${width - MENU_MARGIN_PX - left}px)`;
+    menu.style.maxHeight = `${height - MENU_MARGIN_PX - top}px`;
+    menu.scrollTop = scrolled;
   }
 
   /**
@@ -1573,7 +1609,7 @@ export function mountLargeTable(root, options) {
     } else {
       const loading = element("div", "dt-large-stats-loading", { role: "status" });
       loading.textContent = "Loading…";
-      parts.push(loading);
+      parts.push(loading, histogramRoom());
     }
     body.replaceChildren(...parts);
     const list = menu.querySelector(".dt-large-choices");
@@ -1615,6 +1651,7 @@ export function mountLargeTable(root, options) {
   function toggleMenuName(name) {
     menuNameExpanded = !menuNameExpanded;
     setAttribute(name, "aria-expanded", String(menuNameExpanded));
+    menuPlaced = null;
     placeMenu();
   }
 
@@ -1708,12 +1745,12 @@ export function mountLargeTable(root, options) {
     menuColumn = column;
     menuAnchor = button;
     menuNameExpanded = false;
+    menuPlaced = null;
     if (statsFailed === statsKey(column)) {
       statsFailed = null;
     }
     renderMenu();
     menu.showPopover();
-    fitMenuName();
     placeMenu();
     markExpanded();
     if (!stats.has(statsKey(column))) {

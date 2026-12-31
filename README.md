@@ -1153,7 +1153,10 @@ app.mount("/static/large", StaticFiles(directory=STATIC_DIR), name="large")
   open at a time: a click on another column's button moves it there, and
   the open column's button, a click outside, or Esc closes it. The menu
   follows its column as the table scrolls, and stays where it is while the
-  column is out of view.
+  column is out of view. While its button and the window do not move, the
+  menu does not either: a summary that arrives (or fails) leaves its top
+  left corner, and so the sort buttons, in place. A menu that grows then
+  ends 8px from the edges of the window and scrolls inside.
 - The menu shows the column's name and type, `<rows> rows`, `<nulls> null`,
   and the histogram (bars, with the smallest and largest value under them)
   or the bars of the 5 most frequent values, followed by `<n> others` when
@@ -1186,8 +1189,9 @@ app.mount("/static/large", StaticFiles(directory=STATIC_DIR), name="large")
   and puts the previous state back.
 - The first time a column's menu opens under the filters in use, the page
   posts its `ColumnStatsRequest` (with the `view`) to `statsUrl` and shows
-  `Loading…` until the summary arrives; it keeps the summary by column and
-  filters for the table's life and does not ask again. Closing the menu before the summary arrives aborts the
+  `Loading…`, with the room of a histogram, until the summary arrives; it
+  keeps the summary by column and filters for the table's life and does not
+  ask again. Closing the menu before the summary arrives aborts the
   `fetch` and posts its `seq` to `cancelUrl`. A response whose `seq` is not
   the latest summary's, and `{"cancelled": true}`, are dropped. A summary
   that fails is logged with `console.error` and shows
@@ -1229,6 +1233,7 @@ Elements and classes of the large table:
 | `.dt-large-stats-counts`, `.dt-large-stats-rows`, `.dt-large-stats-nulls` | `<rows> rows` and `<nulls> null`. |
 | `.dt-large-stats-loading`, `.dt-large-stats-error` | `Loading…` (`role="status"`) and `Failed to load the column summary.` (`role="alert"`). |
 | `.dt-large-histogram`, `.dt-large-bins`, `.dt-large-bin`, `.dt-large-bin-bar`, `.dt-large-ticks` | The histogram: an inline SVG (`role="img"`) of the bins, each with a `<title>` of its values and rows, and the smallest and largest value under it. |
+| `.dt-large-histogram-room` | An unseen element (`aria-hidden="true"`) as high as a histogram, under `Loading…`. |
 | `.dt-large-top-values`, `.dt-large-top-value`, `.dt-large-top-bar`, `.dt-large-top-label`, `.dt-large-count`, `.dt-large-top-others` | The most frequent values: a list of bars with the value and its rows, and the line of the others. |
 | `.dt-large-out` | A bin or a value outside the filters (faded). |
 | `.dt-large-colhead.dt-large-filtered` | The header of a filtered column (its name in `--dt-accent`). |

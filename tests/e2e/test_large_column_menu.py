@@ -7,7 +7,7 @@ import re
 
 import pytest
 from large_demo_app import CANCEL_URL, STATS_URL, TALL_KINDS, TALL_ROWS, WIDE_ROWS
-from playwright.sync_api import Locator, Page, Request, Route, expect
+from playwright.sync_api import FloatRect, Locator, Page, Request, Route, expect
 from waiting import wait_for, wait_for_large_table
 
 from awesome_datatable.formatting import format_value
@@ -458,3 +458,255 @@ def test_a_name_that_fits_is_plain_text(page: Page, large_server_url: str) -> No
 
     for attribute in ("role", "tabindex", "aria-expanded", "title"):
         expect(name).not_to_have_attribute(attribute, re.compile(".*"))
+
+
+# The window of the tests that compare where the menu is.
+WINDOW = {"width": 1800, "height": 900}
+
+
+def _hold_stats(page: Page) -> list[Route]:
+    """Keep the requests for summaries from now on unanswered, and return the list they are added to."""
+    held: list[Route] = []
+    page.route(f"**{STATS_URL}", lambda route: held.append(route))
+    return held
+
+
+def _box(locator: Locator) -> FloatRect:
+    """Return where a shown element is."""
+    box = locator.bounding_box()
+    assert box is not None
+    return box
+
+
+def _open_loading(page: Page, url: str, name: str, past_window: float) -> list[Route]:
+    """Open a column's menu, its summary held, with the button so low that the loaded menu does not fit below it.
+
+    Parameters
+    ----------
+    page : Page
+        Page of the test.
+    url : str
+        Address of the demo page.
+    name : str
+        Column whose menu opens.
+    past_window : float
+        How far the menu with its summary would reach past the room below
+        the button (negative: it fits, with so much to spare).
+
+    Returns
+    -------
+    list[Route]
+        The held requests for summaries: that of the open menu.
+    """
+    page.set_viewport_size({"width": WINDOW["width"], "height": WINDOW["height"]})
+    page.goto(url)
+    wait_for_large_table(page)
+    _button(page, name).click()
+    expect(_menu(page).locator(".dt-large-stats-rows")).to_be_visible()
+    # Under its button, the loaded menu ends here; the table is then pushed down.
+    menu = _box(_menu(page))
+    lowered = WINDOW["height"] - MENU_MARGIN_PX + past_window - (menu["y"] + menu["height"])
+    assert lowered > 0
+    page.goto(url)
+    page.add_style_tag(content=f"#table {{ margin-top: {lowered}px; }}")
+    wait_for_large_table(page)
+    held = _hold_stats(page)
+    _button(page, name).click()
+    expect(_menu(page).locator(".dt-large-stats-loading")).to_be_visible()
+    wait_for(page, lambda: len(held) == 1)
+    return held
+
+
+@pytest.mark.parametrize(
+    ("past_window", "below"),
+    [
+        pytest.param(-20, True, id="below"),
+        pytest.param(200, False, id="above"),
+        # As high as "Loading…" alone, the menu would fit below.
+        pytest.param(10, False, id="fits-only-while-loading"),
+    ],
+)
+def test_a_summary_that_arrives_leaves_the_menu_where_it_is(
+    page: Page, large_server_url: str, past_window: float, below: bool
+) -> None:
+    """The menu and its Desc stay as the summary arrives, so a press aimed before it still sorts."""
+    held = _open_loading(page, large_server_url, "value", past_window)
+    menu = _menu(page)
+    desc = menu.get_by_role("button", name="Desc")
+    menu_before, before = _box(menu), _box(desc)
+
+    held[0].continue_()
+    expect(menu.locator(".dt-large-histogram")).to_be_visible()
+
+    assert _box(desc) == before
+    menu_after = _box(menu)
+    assert (menu_after["x"], menu_after["y"]) == (menu_before["x"], menu_before["y"])
+    assert (menu_before["y"] > _box(_button(page, "value"))["y"]) == below
+
+    page.mouse.click(before["x"] + before["width"] / 2, before["y"] + before["height"] / 2)
+
+    expect(page.locator('.dt-large-colhead[aria-sort="descending"]')).to_have_count(1)
+    expect(menu).to_be_visible()
+
+
+def test_a_summary_that_fails_leaves_the_menu_where_it_is(
+    page: Page, large_server_url: str, expected_console_errors: list[str]
+) -> None:
+    """The failure, lower than a summary, does not pull a menu above its button down to it."""
+    expected_console_errors.extend(["failed to load the column summary", "status of 500"])
+    held = _open_loading(page, large_server_url, "value", past_window=200)
+    menu = _menu(page)
+    before = _box(menu)
+
+    held[0].fulfill(status=500, body="boom")
+    expect(menu.locator(".dt-large-stats-error")).to_be_visible()
+
+    after = _box(menu)
+    assert (after["x"], after["y"]) == (before["x"], before["y"])
+
+
+def test_a_new_filter_leaves_the_menu_where_it_is(page: Page, large_server_url: str) -> None:
+    """The menu stays while the summary under a new filter is asked for, and as it arrives."""
+    held = _open_loading(page, large_server_url, "value", past_window=200)
+    menu = _menu(page)
+    held[0].continue_()
+    expect(menu.locator(".dt-large-histogram")).to_be_visible()
+    before = _box(menu)
+
+    menu.get_by_role("textbox", name="Minimum of value").fill("10")
+    menu.get_by_role("button", name="Apply").click()
+    wait_for(page, lambda: len(held) == 2)
+
+    expect(menu.locator(".dt-large-stats-loading")).to_be_visible()
+    assert _box(menu) == pytest.approx(before, abs=1)
+
+    held[1].continue_()
+    expect(menu.locator(".dt-large-histogram")).to_be_visible()
+
+    assert _box(menu) == pytest.approx(before, abs=1)
+
+
+@pytest.mark.parametrize(
+    ("name", "ends", "histogram_width"),
+    [
+        pytest.param("value", None, "8rem", id="short-numbers"),
+        pytest.param("row", ("1700000000000", "1800000000000"), "8rem", id="long-numbers"),
+        pytest.param("time", None, "8rem", id="datetimes"),
+        pytest.param("time", None, "5rem", id="datetimes-in-a-narrow-histogram"),
+    ],
+)
+def test_a_loading_menu_is_as_high_as_with_a_histogram(
+    page: Page, large_server_url: str, name: str, ends: tuple[str, str] | None, histogram_width: str
+) -> None:
+    """While loading, the summary part keeps the room of the histogram, unseen and hidden from screen readers.
+
+    ``ends`` replaces the smallest and largest value of the answer.
+    """
+    _open(page, large_server_url)
+    page.add_style_tag(content=f"#table .dt-large-menu {{ --dt-histogram-width: {histogram_width}; }}")
+    held = _hold_stats(page)
+    _button(page, name).click()
+    part = _menu(page).locator(".dt-large-stats")
+    expect(part.locator(".dt-large-stats-loading")).to_be_visible()
+    wait_for(page, lambda: len(held) == 1)
+    loading = _box(part)
+    room = part.locator(".dt-large-histogram-room")
+    expect(room).to_have_css("visibility", "hidden")
+    expect(room).to_have_attribute("aria-hidden", "true")
+
+    answer = held[0].fetch().json()
+    if ends is not None:
+        answer["histogram"]["minimum"], answer["histogram"]["maximum"] = ends
+    held[0].fulfill(json=answer)
+    expect(part.locator(".dt-large-histogram")).to_be_visible()
+
+    assert _box(part)["height"] == pytest.approx(loading["height"], abs=1)
+    expect(room).to_have_count(0)
+
+
+def _open_grown(page: Page, large_server_url: str) -> FloatRect:
+    """Open the menu of the kind column, which its values make higher than the room below; return where it opened."""
+    held = _open_loading(page, large_server_url, "kind", past_window=60)
+    menu = _menu(page)
+    before = _box(menu)
+    assert before["y"] > _box(_button(page, "kind"))["y"]
+    held[0].continue_()
+    expect(menu.locator(".dt-large-choice")).to_have_count(TALL_KINDS)
+    return before
+
+
+def test_a_menu_that_grows_past_the_window_scrolls_where_it_is(page: Page, large_server_url: str) -> None:
+    """A summary higher than the room below keeps the menu's top, ends it at the margin, and scrolls inside it."""
+    before = _open_grown(page, large_server_url)
+    menu = _menu(page)
+
+    grown = _box(menu)
+    assert (grown["x"], grown["y"]) == (before["x"], before["y"])
+    assert grown["y"] + grown["height"] == pytest.approx(WINDOW["height"] - MENU_MARGIN_PX, abs=0.5)
+
+    page.mouse.move(grown["x"] + 20, grown["y"] + 10)
+    page.mouse.wheel(0, 1000)
+    wait_for(page, lambda: menu.evaluate("(node) => node.scrollTop") > 0)
+    page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+
+    assert _box(menu) == grown
+
+
+def test_a_menu_cut_at_the_window_is_whole_again_as_the_window_grows(page: Page, large_server_url: str) -> None:
+    """Placed again for a new window, the menu is measured without the limit it had in the old one."""
+    _open_grown(page, large_server_url)
+    menu = _menu(page)
+    assert menu.evaluate("(node) => node.scrollHeight > node.clientHeight")
+
+    page.set_viewport_size({"width": WINDOW["width"], "height": WINDOW["height"] + 300})
+
+    wait_for(page, lambda: menu.evaluate("(node) => node.scrollHeight <= node.clientHeight"))
+
+
+def test_a_menu_that_widens_ends_at_the_margin_of_the_window(page: Page, large_server_url: str) -> None:
+    """Long values widen a menu at the right of the window up to its margin, not past it, and do not move it."""
+    _open(page, large_server_url)
+    button = _box(_button(page, "kind"))
+    # The menu, wider than the 60 pixels right of its button's left edge, opens at the margin.
+    width = int(button["x"]) + 60
+    page.set_viewport_size({"width": width, "height": 720})
+    held = _hold_stats(page)
+    _button(page, "kind").click()
+    menu = _menu(page)
+    wait_for(page, lambda: len(held) == 1)
+    before = _box(menu)
+    assert before["x"] + before["width"] == pytest.approx(width - MENU_MARGIN_PX, abs=0.5)
+    answer = held[0].fetch().json()
+    for item in answer["values"]:
+        item["value"] = f"a long value of the column {item['value']}"
+
+    held[0].fulfill(json=answer)
+    expect(menu.locator(".dt-large-choice")).to_have_count(TALL_KINDS)
+
+    after = _box(menu)
+    assert after["x"] == before["x"]
+    assert after["x"] + after["width"] <= width - MENU_MARGIN_PX + 0.5
+
+
+def test_a_menu_whose_column_is_out_of_view_waits_for_it_in_a_resized_window(page: Page, large_server_url: str) -> None:
+    """With its column scrolled away, the menu stays as the window changes; back in view, it is placed in the new one."""
+    _open(page, large_server_url, width=500)
+    page.set_viewport_size({"width": 500, "height": 900})
+    page.add_style_tag(content="#table { margin-top: 350px; }")
+    page.evaluate("() => window.largeTable.scrollToColumn(6)")
+    _button(page, "kind").click()
+    menu = _menu(page)
+    expect(menu.locator(".dt-large-choice")).to_have_count(TALL_KINDS)
+    page.evaluate("() => window.largeTable.scrollToColumn(0)")
+    expect(_button(page, "kind")).to_have_count(0)
+    before = _box(menu)
+
+    page.set_viewport_size({"width": 500, "height": 600})
+    wait_for(page, lambda: page.evaluate("() => window.innerHeight") == 600)
+    page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+
+    assert _box(menu) == before
+
+    page.evaluate("() => window.largeTable.scrollToColumn(6)")
+
+    wait_for(page, lambda: _box(menu)["y"] + _box(menu)["height"] <= 600 - MENU_MARGIN_PX + 0.5)
