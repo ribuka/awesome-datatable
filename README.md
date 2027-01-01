@@ -80,6 +80,12 @@ dependencies (Starlette, uvicorn, Playwright, pytest-playwright,
 pytest-xdist) are not dependencies of the package. Without Chrome installed,
 run `uv run -m playwright install chrome` first.
 
+## Issues
+
+Only the owner and the owner's bots file issues here. An issue opened by
+anyone else is closed and locked automatically
+(`.github/workflows/close-outside-issues.yml`).
+
 ## Layout
 
 The paths are under `src/awesome_datatable/`.
