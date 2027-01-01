@@ -11,13 +11,15 @@ What the table does in the browser: its controls, reloads, selection, what it re
 
 ### Search box
 
-- Setting: `search`. The box shows `Search…` and is named `Search`.
+- Setting: `search`.
+- The box shows `Search…` and is named `Search`.
 - Typing reloads the first page after 300 ms.
 - The box keeps its text, focus, and caret across reloads (`hx-preserve`).
 
 ### Columns menu
 
-- Setting: `column_chooser`. The `Columns` button opens a menu (a popover like the column menus) with a checkbox per column.
+- Setting: `column_chooser`.
+- The `Columns` button opens a menu (a popover like the column menus) with a checkbox per column.
 - Unchecking a column hides its header and cells.
 - The first column, which names the rows, is always shown.
 - Hidden columns still sort, filter, and are searched.
@@ -27,11 +29,13 @@ What the table does in the browser: its controls, reloads, selection, what it re
 
 ### Pin columns
 
-- Setting: `pin_toggle`. The `Pin columns` toggle button (`aria-pressed`) is drawn as a switch.
+- Setting: `pin_toggle`.
+- The `Pin columns` toggle button (`aria-pressed`) is drawn as a switch.
 - It pins the first column at the left, next to the checkbox column, while the table scrolls sideways (`position: sticky`, `.dt-pinned`).
 - The header stays on top of the pinned cells.
 - Pinning the first column is off until the toggle turns it on.
-- Click, or Space / Enter on the focused button, switches it; it has no shortcut key of its own.
+- Click, or Space / Enter on the focused button, switches it.
+- The toggle has no shortcut key of its own.
 - The checkbox column of a selectable table stays at the left with or without the toggle.
 - A table without the toggle pins only the checkbox column.
 - Which columns are pinned is not configurable: the first column is the one naming the rows (such as the file name).
@@ -40,7 +44,8 @@ What the table does in the browser: its controls, reloads, selection, what it re
 
 ### Filter chips
 
-- Setting: `filter_chips`. There is a chip per column filter in use, in column order.
+- Setting: `filter_chips`.
+- There is a chip per column filter in use, in column order.
 - A chip names the column by its header and shows the filter:
   - Search: `name ~ "words"`.
   - Values: `lot ∈ {A, B}`.
@@ -52,7 +57,8 @@ What the table does in the browser: its controls, reloads, selection, what it re
 
 ### Export
 
-- Setting: `export_url`. The `Export` button opens a menu (a popover like the column menus).
+- Setting: `export_url`.
+- The `Export` button opens a menu (a popover like the column menus).
 - Leave `export_url` unset where the rows need no export, such as a dialog choosing a few rows.
 - The menu has a `CSV` and a `Parquet` button for each group of rows, with the row count of the group:
   - `Filtered rows`: every row matching the filters and the search, on all pages.
@@ -70,7 +76,8 @@ What the table does in the browser: its controls, reloads, selection, what it re
   - Columns hidden by `Columns` are included.
   - `title_column` and other frame columns are not.
 - CSV: UTF-8 with a byte order mark (which Excel needs to read it as UTF-8).
-  - Dates and datetimes are in ISO 8601, and null is an empty field.
+  - Dates and datetimes are in ISO 8601.
+  - Null is an empty field.
 - Parquet: keeps the column types.
 - The file is named `<export_name>_<YYYYmmdd-HHMMSS>.csv` (or `.parquet`).
 
@@ -88,7 +95,8 @@ What the table does in the browser: its controls, reloads, selection, what it re
   - Double-clicking it fits the column to its header (name and marks, type, histogram) and the values of the rows shown on the page.
   - ←/→ while it is focused narrow or widen the column by 10 px.
   - None of these opens the column menu, sorts, or selects a row.
-  - On hover it shows the `col-resize` cursor; the column's line stays as it is on hover, on focus, and while dragged.
+  - On hover it shows the `col-resize` cursor.
+  - The column's line stays as it is on hover, on focus, and while dragged.
 - A column is never narrower than `--dt-col-min-width`, by default the histogram's width plus the cell's left and right padding.
 - Whatever that variable says, the handle never makes a column narrower than `--dt-histogram-width` plus the cell's padding.
   - So the histogram and the column name's button (with its marks) stay in view.
@@ -107,7 +115,8 @@ What the table does in the browser: its controls, reloads, selection, what it re
 
 ### Histograms
 
-- Setting: `histograms`. The distribution of the column over every row of the frame (`count_histograms`) is under the type.
+- Setting: `histograms`.
+- The distribution of the column over every row of the frame (`count_histograms`) is under the type.
 - Its shape stays the same while the filters change, so it reads as a base.
 - Turn it off when every row of the frame is not a meaningful base (a table of rows the user chose, for example).
 - Integer (up to 64 bits), float, date, and datetime columns: a histogram with the smallest and largest value under it.
@@ -139,7 +148,8 @@ What the table does in the browser: its controls, reloads, selection, what it re
 - The chosen button of the null filter has `aria-pressed="true"`.
 - `Apply` (a blue ✓, named `Apply filters`), `Cancel` (a gray ×), and `Clear` (a red trash can) are icon buttons.
   - `Clear` is named `Clear the filters of this column`.
-  - They have no border or background, and each is named by its `aria-label` and `title`.
+  - They have no border or background.
+  - Each is named by its `aria-label` and `title`.
 - The buttons of a menu are a tenth lower than the page's.
 
 ### Draft filters
@@ -147,7 +157,8 @@ What the table does in the browser: its controls, reloads, selection, what it re
 - The filters of a column menu (search, values, bounds, null filter) are a draft until applied: changing them reloads nothing.
 - While the draft differs from the applied filters, `Apply` is enabled (`data-dt-dirty` on the menu).
   - The menu then shows `Unapplied changes` (a `status`) beside the buttons.
-- Otherwise `Apply` is disabled. A disabled button is faded.
+- Otherwise `Apply` is disabled.
+- A disabled button is faded.
 - `Apply`, or Enter in the search or a bound, reloads the first page once with the draft and closes the menu.
 - `Cancel`, Escape, a click outside, or opening another menu drops the draft and closes the menu.
   - Reopened, the menu shows the applied filters.
@@ -180,7 +191,7 @@ What the table does in the browser: its controls, reloads, selection, what it re
   - A focused control of a swapped part (a page button, for example) is focused again in the new part.
   - The new rows show from the top of the scroll box (the sideways scroll stays).
   - After a change of the rows per page, the row that began the page shown is at the top, under the header.
-- A reload triggered by the page (`triggers`, such as a catalog update) swaps the whole fragment.
+- A reload triggered by the page (`triggers`, such as a catalog update) swaps the whole fragment with htmx.
 - While a reload is pending, the container has `aria-busy="true"` and `htmx-request`.
   - `aria-busy` is set already in the click or key that reloads it.
   - After 0.1 s the rows fade and a spinner turns over the table, which keeps its height.
@@ -197,8 +208,8 @@ What the table does in the browser: its controls, reloads, selection, what it re
 - The footer, under the table, shows "N rows, M columns": the rows matching the filters and the shown columns.
 - For a selectable table it shows the selection count ("k selected", or "k / max selected" with `max_selected`) and Clear.
   - Clear clears the whole selection, on every page and filter.
-- It shows "a–b of N", and with several pages the page controls.
-- The page controls are the first, previous, next, and last page buttons around a page number input.
+- It shows "a–b of N".
+- With several pages it shows the page controls: first, previous, next, and last page buttons around a page number input.
   - Enter or leaving the input goes to the typed page (kept between 1 and the last page).
   - A blank or invalid value puts the current page back.
 - The number of rows per page is `page_size`.
@@ -225,7 +236,8 @@ What the table does in the browser: its controls, reloads, selection, what it re
   - on a link or another control in the row: `a`, `button`, `input`, `select`, `textarea`, `label`, `summary`, `[contenteditable]`, `[tabindex]`;
   - the end of a drag that selects text;
   - on a row whose checkbox is disabled (every row of a locked table, and the unselected rows at the limit).
-- A row that a click changes shows a pointer cursor; a selected row has its own background.
+- A row that a click changes shows a pointer cursor.
+- A selected row has its own background.
 - Shift + click on a row or on its checkbox selects every row shown from the row clicked before to this one.
   - It clears them instead when the clicked row's new state is cleared.
   - The range counts the rows of the current page in their shown order.
@@ -242,12 +254,12 @@ What the table does in the browser: its controls, reloads, selection, what it re
 
 ## What the browser remembers
 
-| What | Storage | Key | Without storage |
-| --- | --- | --- | --- |
-| Hidden columns (`column_chooser`) | `localStorage`: per browser and table id | `datatable:hidden-columns:<table_id>` | Lasts until the page is left (in a private window, for example). |
-| Pinned columns (`pin_toggle`), `true` or `false` | `localStorage`: per browser and table id | `datatable:pinned-columns:<table_id>`; with `pin_preference`, under that table id instead | Lasts until the page is left. |
-| Column widths, a JSON object of pixels by column name | `localStorage`: per browser and table id | `datatable:column-widths:<table_id>` | Last until the page is left. |
-| Applied query: sort, order, absolute sort, page, rows per page, search, and filters | `sessionStorage`: per tab, page path, and table id | `datatable:query:<path>#<table_id>` | Lasts until the page is left. |
+| What | Storage | Key | With nothing kept yet | Without storage |
+| --- | --- | --- | --- | --- |
+| Hidden columns (`column_chooser`) | `localStorage`: per browser and table id | `datatable:hidden-columns:<table_id>` | Every column is shown | Lasts until the page is left (in a private window, for example) |
+| Pinning of the first column (`pin_toggle`), `true` or `false` | `localStorage`: per browser and table id | `datatable:pinned-columns:<table_id>`; with `pin_preference`, under that table id instead | Off | Lasts until the page is left |
+| Column widths, a JSON object of pixels by column name | `localStorage`: per browser and table id | `datatable:column-widths:<table_id>` | `--dt-col-width` for every column | Last until the page is left |
+| Applied query: sort, order, absolute sort, page, rows per page, search, and filters | `sessionStorage`: per tab, page path, and table id | `datatable:query:<path>#<table_id>` | The query the table is first drawn with | Lasts until the page is left |
 
 - The hidden columns and the widths are applied again after every reload (paging, filtering, sorting), before the rows are drawn.
 - The pinning stays across the reloads.
@@ -269,7 +281,8 @@ What the table does in the browser: its controls, reloads, selection, what it re
 - The pinning is `data-dt-pinned` on the container, which the reloads keep, so the table does not jump.
 - The histograms are counted on the server and drawn without a script, as inline SVG for the binned columns.
 - The choice of the null filter is kept in the hidden query input `null__<column>`.
-- A menu is in the top layer, so neither the scroll box nor a `<dialog>` clips it; `datatable.js` places it.
+- A menu is in the top layer, so neither the scroll box nor a `<dialog>` clips it.
+- `datatable.js` places the menus.
 - The values of a choice filter sit in a `<div>` (`.dt-choice-list`) inside the menu's `<fieldset class="dt-choices">`, not directly in it.
   - Chrome parses a `<fieldset>` with many children in time quadratic in their number.
   - 20,000 values took 11 s; in a `<div>`, 0.1 s.
@@ -283,15 +296,15 @@ What the table does in the browser: its controls, reloads, selection, what it re
 - These reloads ask for the parts only (`parts=1`).
   - So the toolbar and the column menus (with every value of the `"choice"` filters) are neither drawn on the server nor sent and parsed again.
 - A response whose parts do not fit the table (columns changed since) loads the whole fragment instead (`dt-refresh` on the container).
-- A reload triggered by the page swaps the whole fragment with htmx.
 - The applied query is kept after each request of the table succeeds, with the columns of `TableConfig.query_columns` (`data-dt-query-columns`).
 - How a table asks for its kept query:
   - A container that loads its first fragment (`load`, `intersect once`) asks for it at once.
   - A table drawn with the page loads it with `dt-refresh`, on `DOMContentLoaded`, before the page's scripts run on `pageshow`.
   - A table put in the page later loads it with `dt-refresh` on `htmx:load`.
   - A table drawn with the page or put in it later that sits in a `[hidden]` element loads it with its first whole load instead.
-- A table drawn with the page (the container called with its first fragment) is set up as soon as `datatable.js` runs.
-  - It then gets the remembered hidden columns, pinning, and column widths, and shows the selection.
-  - One that htmx puts in the page later is set up on its `htmx:load`, as a whole swap does.
+- On its first `htmx:load`, a table already holding a fragment gets the remembered hidden columns, pinning, and column widths, and shows the selection.
+  - For a table drawn with the page (the container called with its first fragment), htmx sends the event once the page is loaded.
+  - For one that htmx puts in the page later, htmx sends it then.
+  - A container still loading its first fragment gets them when that fragment is swapped in, as with any whole swap.
 - One function in `datatable.js` (`canChange`) decides whether a change of the selection is allowed.
   - It covers a row, a range, the header checkbox, and Clear, for a locked table too.
