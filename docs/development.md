@@ -38,8 +38,8 @@ The browser tests (`tests/e2e/`, marked `e2e`, left out of a plain
 `datatable.js` and `datatable.css`. They use a demo app only for the tests
 (`tests/e2e/demo_app.py`, Starlette): one page with a table of three files
 and seven columns, its fragment and export routes, and htmx bundled in
-`tests/e2e/demo_static/`. Only `test_quickstart.py` opens another app,
-`examples/quickstart.py`, which serves the same htmx file. A test changes fields of the table's settings with
+`tests/e2e/demo_static/`. `test_quickstart.py` opens
+`examples/quickstart.py` instead, which serves the same htmx file. A test changes fields of the table's settings with
 the `table_config` marker, such as
 `@pytest.mark.table_config(page_size=2, max_selected=2)`. The development
 dependencies (Starlette, uvicorn, Playwright, pytest-playwright,

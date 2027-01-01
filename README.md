@@ -13,7 +13,8 @@ cd awesome-datatable
 uv run examples/quickstart.py
 # Open http://127.0.0.1:8000 (Ctrl+C stops the server)
 
-# Add it to your application
+# Add it to your application, in the directory of its pyproject.toml
+cd <your-application>
 uv add "awesome-datatable @ git+https://github.com/ribuka/awesome-datatable.git"
 ```
 

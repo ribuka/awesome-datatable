@@ -19,7 +19,7 @@ DOCUMENTS = (
 )
 FENCE = re.compile(r"^ *(`{3,}|~{3,}).*?^ *\1[`~]* *$", re.MULTILINE | re.DOTALL)
 INLINE_CODE = re.compile(r"(`+)(?!`).+?(?<!`)\1(?!`)")
-LINK = re.compile(r"""\]\(([^)\s]+)\)|<img\b[^>]*?\bsrc="([^"]*)\"""")
+LINK = re.compile(r"""\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)|<img\b[^>]*?\bsrc="([^"]*)\"""")
 HEADING = re.compile(r"^#{1,6} +(.+?) *$", re.MULTILINE)
 EXTERNAL = ("http:", "https:", "mailto:")
 
@@ -118,6 +118,8 @@ def test_a_link_to_something_that_exists_is_not_broken(tmp_path: Path, link: str
     [
         "[it](missing.md)",
         "[it](missing.md#here)",
+        '[it](missing.md "Title")',
+        "[it](missing.md 'Title')",
         "[it](#missing)",
         "[it](document.md#twice-1)",
         "[it](document.md#in-code)",
