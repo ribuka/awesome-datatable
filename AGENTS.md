@@ -3,7 +3,7 @@
 - A repository for awesome-datatable: a polars table filtered, sorted, and paged on the server and shown with htmx.
 - Always respond in Japanese.
 - This repository is in development (0.x), and the applications that use it pin a version, so backward compatibility is not required. When you rename or move something, update every reference and delete the old name instead of leaving a compatibility layer, deprecated alias, or re-export behind.
-  - When the public API (`__all__` of `awesome_datatable`), a template macro, a query parameter, or a CSS/JS name changes, update `README.md` and the tests in the same change.
+  - When the public API (`__all__` of `awesome_datatable`), a template macro, a query parameter, or a CSS/JS name changes, update the docs (see "Component rules") and the tests in the same change.
 - Coding rules for every language (keeping the code easy to change): [.agents/docs/common/coding.md](.agents/docs/common/coding.md)
 
 ## Working tree
@@ -20,7 +20,7 @@
 - The package imports only the standard library, polars, and Jinja2 (`tests/test_table_imports.py`); it never depends on a web framework or on an application that uses it.
 - The component loads no external resource (scripts, stylesheets, fonts, icons, or images from a CDN or any other URL).
   Keep icons as inline SVG in the templates or as files shipped in `static/` (`tests/test_no_external_resources.py`).
-- `README.md` is the documentation of the component; update it whenever the component gains or changes a feature.
+- `docs/` is the documentation of the components, one file per topic, listed in [README.md](README.md#docs) (the large table: [docs/large/README.md](docs/large/README.md#docs)); update the file of the topic whenever a component gains or changes a feature.
 
 ## Python
 
@@ -32,7 +32,7 @@
 
 - Adding or changing tests: [.agents/docs/common/testing.md](.agents/docs/common/testing.md)
 - Running pytest (a targeted run, the Codex sandbox): [.agents/docs/common/pytest.md](.agents/docs/common/pytest.md)
-- Adding, changing, or running the template tests or the E2E tests (how they are built, the demo app, the `table_config` marker): "Development" in [README.md](README.md#development)
+- Adding, changing, or running the template tests or the E2E tests (how they are built, the demo app, the `table_config` marker): [docs/development.md](docs/development.md#development)
 
 ### Verification commands
 
@@ -48,7 +48,6 @@
 ## Docs
 
 - Writing READMEs and docs (read before editing any README.md, a file under docs/, AGENTS.md, or a file under .agents/docs/): [.agents/docs/common/docs.md](.agents/docs/common/docs.md)
-  - Exception: the root `README.md` is the full reference of the component (see "Component rules"), not the three-part README that docs.md describes.
 
 ## Github
 

@@ -4,7 +4,8 @@ This package does not import polars: an application can use the API
 messages and serve the script and stylesheet (``STATIC_DIR``) in a process
 that never loads polars. The reading side,
 ``awesome_datatable_large.reader.LargeTableReader``, imports polars and is
-not re-exported here; import it explicitly. See ``README.md`` for its use.
+not re-exported here; import it explicitly. See ``docs/large/README.md`` for its
+use.
 """
 
 from .assets import STATIC_DIR
