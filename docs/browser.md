@@ -24,7 +24,7 @@ What the table does in the browser: its controls, reloads, selection, what it re
 - The first column, which names the rows, is always shown.
 - Hidden columns still sort, filter, and are searched.
 - The footer counts the shown columns.
-- `Reset column widths`, at the bottom of the menu, returns every column to `--dt-col-width` and forgets the widths.
+- `Reset column widths`, at the bottom of the menu, returns every resized column to `--dt-col-width` and forgets the widths.
 - `Reset column widths` is disabled while no column has a width of its own.
 
 ### Pin columns
@@ -33,7 +33,6 @@ What the table does in the browser: its controls, reloads, selection, what it re
 - The `Pin columns` toggle button (`aria-pressed`) is drawn as a switch.
 - It pins the first column at the left, next to the checkbox column, while the table scrolls sideways (`position: sticky`, `.dt-pinned`).
 - The header stays on top of the pinned cells.
-- Pinning the first column is off until the toggle turns it on.
 - Click, or Space / Enter on the focused button, switches it.
 - The toggle has no shortcut key of its own.
 - The checkbox column of a selectable table stays at the left with or without the toggle.
@@ -257,8 +256,8 @@ What the table does in the browser: its controls, reloads, selection, what it re
 | What | Storage | Key | With nothing kept yet | Without storage |
 | --- | --- | --- | --- | --- |
 | Hidden columns (`column_chooser`) | `localStorage`: per browser and table id | `datatable:hidden-columns:<table_id>` | Every column is shown | Lasts until the page is left (in a private window, for example) |
-| Pinning of the first column (`pin_toggle`), `true` or `false` | `localStorage`: per browser and table id | `datatable:pinned-columns:<table_id>`; with `pin_preference`, under that table id instead | Off | Lasts until the page is left |
-| Column widths, a JSON object of pixels by column name | `localStorage`: per browser and table id | `datatable:column-widths:<table_id>` | `--dt-col-width` for every column | Last until the page is left |
+| Pinning of the first column (`pin_toggle`), `true` or `false` | `localStorage`: per browser and table id | `datatable:pinned-columns:<table_id>`; with `pin_preference`, under that table id instead | Off, until the toggle turns it on | Lasts until the page is left |
+| Column widths, a JSON object of pixels by column name | `localStorage`: per browser and table id | `datatable:column-widths:<table_id>` | The starting widths (see [Column widths](#column-widths)) | Last until the page is left |
 | Applied query: sort, order, absolute sort, page, rows per page, search, and filters | `sessionStorage`: per tab, page path, and table id | `datatable:query:<path>#<table_id>` | The query the table is first drawn with | Lasts until the page is left |
 
 - The hidden columns and the widths are applied again after every reload (paging, filtering, sorting), before the rows are drawn.
