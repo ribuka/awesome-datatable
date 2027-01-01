@@ -1,6 +1,6 @@
 """A Starlette app serving one data table to the E2E tests.
 
-It is only for the tests (the README's examples are separate): one page with
+It is only for the tests (``examples/quickstart.py`` is the README's example): one page with
 the table of ``demo_config`` over ``demo_frame``, its fragment route, its
 export route, the package's static files, and the bundled htmx.
 """

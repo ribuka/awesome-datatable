@@ -289,7 +289,7 @@ ribuka/ddviz の Viewer が、列の索引の上の「足した列だけ表示�
   - 範囲の外の位置は、どの列にも当たらないだけで、誤りにしない。
 - `options.describe(column, position) -> string | null`：返した文を項目の `title` の `<列名> (<型>)` の次の行（跳べる旨の行の前）に足す。null・`undefined`・空の文字列なら足さない（今と同じ）。項目を描くたびに呼ぶ。関数でないものを渡すと `TypeError`。
   - [auto] 文を変えたいときの専用の再描画の入口は持たない。理由：Issue に無く、`setShown` や検索・スクロールで描き直すたびに呼ぶので、足した列の組が変わるとき（`setShown` を呼ぶとき）には新しい文になる。
-- [auto] 列の位置の公開の属性は `data-column`（見出しのボタンの今の属性と同じ名前で揃える）。表の見出しのセル（`.dt-large-colhead`）と列の索引の項目（`.dt-large-index-item`）に付け、README.md にアプリが読んでよい属性として書く。見出しのボタン（`.dt-large-menu-button`）の `data-column` は今のまま。
+- [auto] 列の位置の公開の属性は `data-column`（見出しのボタンの今の属性と同じ名前で揃える）。表の見出しのセル（`.dt-large-colhead`）と列の索引の項目（`.dt-large-index-item`）に付け、`docs/large/column_index.md` にアプリが読んでよい属性として書く。見出しのボタン（`.dt-large-menu-button`）の `data-column` は今のまま。
   - 索引の項目の中の都合で付けていた `data-position` は `data-column` に置き換えた（0.x で互換は持たない。AGENTS.md）。
 - 検査：E2E（`tests/e2e/test_large_column_index.py`）。10 列の表（`tests/e2e/conftest.py` の `large_table("ten_columns")`。3 行 × 10 列、列名は `zero`〜`nine`）で `setShown([1, 3, 5])` → 3 項目、検索で 1 つ、`setShown(null)` で 10 項目と件数、`Set` も受けること、列が届く前の `setShown`、`describe` の文が `title` に出ること。横長の表で、横にスクロールした後の見出しのセルと、検索で絞った後の索引の項目の `data-column` がその列の添え字であること。
 
@@ -426,15 +426,15 @@ ribuka/ddviz の Viewer が、列の索引の上の「足した列だけ表示�
 - [auto] 持つのは `large_table.css` が `var()` で使う変数だけ（明るい配色 23 個、暗い配色・`data-dt-theme` はそのうち `datatable.css` が暗い値を持つ 12 個）。理由：使わない変数を持つと、守る対象が増えるだけ。
 - [auto] 共有の変数は `:where(.dt-root)` に置き（2-3 の `:where(.dt-root.dt-large, .dt-root.dt-large-column-index)` から変えた）、大規模用だけの `--dt-large-row-height`・`--dt-large-index-width` は `:where(.dt-large, .dt-large-column-index)` に置く。
   - 理由：ページが `.dt-root` の変数を上書きすれば両方に効き、`:where()` で詳細度を 0 にしてどの上書きも勝つ（今の表と同じ）。列の索引（`dt-root dt-large-column-index`。`.dt-large` の中ではない）も `--dt-large-row-height` で項目を並べるので、Issue の `:where(.dt-large)` に列の索引のクラスを足した。
-- 変数の上書きは `.dt-root` そのものに置く（`.dt-root { --dt-header-bg: ... }` など）。既定値が `.dt-root` に置かれるので、祖先に置いた値は受け継がれない（PR #50 のレビューの指摘。README の大規模用の表の節もそう書いた）。`data-dt-theme` は祖先に置いてよい。
+- 変数の上書きは `.dt-root` そのものに置く（`.dt-root { --dt-header-bg: ... }` など）。既定値が `.dt-root` に置かれるので、祖先に置いた値は受け継がれない（PR #50 のレビューの指摘。`docs/large/page.md` にもそう書いた）。`data-dt-theme` は祖先に置いてよい。
 - 両方の CSS がページにあると、`:where(.dt-root)` の同じ値が 2 度置かれる。どちらが後でも結果は同じ：どの塊も詳細度 0 で、後のファイルの明るい配色の塊が先のファイルの暗い配色を上書きしても、後のファイル自身の暗い配色の塊がその後にあり、暗い値を持つ変数の組が `datatable.css` と同じ（テストで守る）なので、暗い配色・`data-dt-theme` でも同じ値に戻る。
 
 **変数を通す規則**
 
 - [auto] 既定値の塊の外では、色（`#...`、`rgb()`・`hsl()` などの色の関数、色の名前とシステムの色。`transparent`・`currentColor`・`inherit` は除く）を直接書かず、`var(--dt-*)` だけで書く。理由：今の表と見た目がずれる入口を無くす。後に足す規則（2-6 など）にもテストで効く。
-- 今の表と同じ役目の所に同じ変数を使う（README「CSS variables」の表と同じ意味）。2-7 で直したもの：
+- 今の表と同じ役目の所に同じ変数を使う（`docs/styling.md` の「CSS variables」の表と同じ意味）。2-7 で直したもの：
   - [auto] 見出しのセル（`.dt-large-colhead`・`.dt-large-corner`）の字を `--dt-muted` にした（2-3 は `--dt-fg`）。理由：今の表の見出し（`thead th`）は `--dt-muted` で、列名もそれを受け継ぐ。
-  - [auto] セル（値・見出し・行番号・角）の余白を `--dt-cell-padding` にし、行の高さ（`line-height: var(--dt-large-row-height)`）を外して今の表と同じくページの行の高さにした（2-3 は `padding: 0 0.75rem`）。行の高さは `--dt-large-row-height` のまま固定で、既定の `1.75rem` は今の表の 1 行（行の高さと `--dt-cell-padding` の上下）とほぼ同じなので、既定の見た目の字の位置は変わらない。`--dt-cell-padding` や字を大きくするページは `--dt-large-row-height` も大きくする（README に書いた）。
+  - [auto] セル（値・見出し・行番号・角）の余白を `--dt-cell-padding` にし、行の高さ（`line-height: var(--dt-large-row-height)`）を外して今の表と同じくページの行の高さにした（2-3 は `padding: 0 0.75rem`）。行の高さは `--dt-large-row-height` のまま固定で、既定の `1.75rem` は今の表の 1 行（行の高さと `--dt-cell-padding` の上下）とほぼ同じなので、既定の見た目の字の位置は変わらない。`--dt-cell-padding` や字を大きくするページは `--dt-large-row-height` も大きくする（`docs/large/page.md` に書いた）。
     - 理由：Issue の対応の表で、セルの余白は `--dt-cell-padding`。縦の余白を除いた横だけの値を CSS で取り出す方法は無い。
   - [auto] 列の索引で移った列の見出しの強調（`.dt-large-jump`）に、`--dt-accent` の下線（`box-shadow: inset 0 -2px 0 var(--dt-accent)`）を足した。背景の `--dt-accent-soft` はそのまま。
     - 理由：Issue の対応の表で `--dt-accent`・`--dt-accent-soft` は「列の索引の移動の強調（#40）」に使い、ページが `--dt-accent` を上書きすると強調がその色系になることを確かめる。2-4 の強調は `--dt-accent-soft` だけで、`--dt-accent` の上書きが効かなかった。

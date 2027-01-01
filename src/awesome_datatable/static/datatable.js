@@ -1,6 +1,7 @@
 // Data tables: bridges between a table's controls and htmx. Filtering,
 // sorting, and paging stay on the server. Each table is a `[data-datatable]`
-// container (the `container` macro); several can share a page. See README.md.
+// container (the `container` macro); several can share a page. See
+// docs/browser.md.
 (() => {
   const QUERY_DELAY_MS = 300;
   const RELOAD_EVENT = "dt-reload";

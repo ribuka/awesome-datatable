@@ -1,7 +1,8 @@
 {#- Data table macros. `assets` goes in the page's <head>; `container` goes
     in the page; `fragment` is the body that the table's URL returns and htmx
     swaps into the container; `export_button` opens an "Export" menu, also
-    one outside a table. datatable.js wires their controls; see README.md. -#}
+    one outside a table. datatable.js wires their controls; see
+    docs/usage.md. -#}
 
 {#- The stylesheet and the script of the tables, under the `static_url`
     given to configure_environment, each with its version so that a browser
@@ -14,7 +15,8 @@
 {%- endmacro %}
 
 {#- The "Export" button: a download icon and "Export", opening the menu
-    whose id is `menu_id` (a popover with `data-dt-menu`; see README.md). -#}
+    whose id is `menu_id` (a popover with `data-dt-menu`; see step 7
+    of "Use" in docs/usage.md). -#}
 {% macro export_button(menu_id) -%}
 <button type="button" class="dt-export-button" popovertarget="{{ menu_id }}" aria-haspopup="dialog"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 2v8M4.5 6.5L8 10l3.5-3.5M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Export</button>
 {%- endmacro %}

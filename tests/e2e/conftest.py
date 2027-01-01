@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import runpy
 import threading
 import time
 from collections.abc import Generator, Iterator
@@ -31,6 +32,7 @@ from awesome_datatable_large.reader import LargeTableReader
 
 STARTUP_TIMEOUT_S = 30.0
 SHUTDOWN_TIMEOUT_S = 30.0
+QUICKSTART_PATH = Path(__file__).parents[2] / "examples" / "quickstart.py"
 
 
 @pytest.fixture
@@ -114,6 +116,20 @@ def server_url(table_config: TableConfig) -> Iterator[str]:
         the server stops on exit.
     """
     with _serve(create_app(table_config)) as url:
+        yield url
+
+
+@pytest.fixture
+def quickstart_url() -> Iterator[str]:
+    """Serve the app of ``examples/quickstart.py``.
+
+    Yields
+    ------
+    str
+        Base URL of the running server, whose page ``/`` shows the table;
+        the server stops on exit.
+    """
+    with _serve(runpy.run_path(str(QUICKSTART_PATH))["app"]) as url:
         yield url
 
 
