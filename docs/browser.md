@@ -24,7 +24,7 @@ What the table does in the browser: its controls, reloads, selection, what it re
 - The first column, which names the rows, is always shown.
 - Hidden columns still sort, filter, and are searched.
 - The footer counts the shown columns.
-- `Reset column widths`, at the bottom of the menu, returns every resized column to `--dt-col-width` and forgets the widths.
+- `Reset column widths`, at the bottom of the menu, forgets the widths set and returns every column to its starting width (see [Column widths](#column-widths)).
 - `Reset column widths` is disabled while no column has a width of its own.
 
 ### Pin columns
@@ -83,7 +83,8 @@ What the table does in the browser: its controls, reloads, selection, what it re
 ## Column widths
 
 - Every table has a fixed layout (`table-layout: fixed`), so the widths do not follow the values.
-- Every column but the checkbox column (`--dt-check-width`) starts at `--dt-col-width`.
+- The checkbox column is always `--dt-check-width` wide.
+- Every other column starts at `--dt-col-width`, or at `--dt-col-min-width` when that is larger.
 - A value or a column name wider than its column ends in `…`.
   - With the pointer on it, its tooltip (`title`) shows it whole, except where the cell has the tooltip of `title_column`.
 - A thin line in the row lines' color (`--dt-border`) always separates the columns, in the header and the body.
@@ -96,7 +97,7 @@ What the table does in the browser: its controls, reloads, selection, what it re
   - None of these opens the column menu, sorts, or selects a row.
   - On hover it shows the `col-resize` cursor.
   - The column's line stays as it is on hover, on focus, and while dragged.
-- A column is never narrower than `--dt-col-min-width`, by default the histogram's width plus the cell's left and right padding.
+- A column other than the checkbox column is never narrower than `--dt-col-min-width`, by default the histogram's width plus the cell's left and right padding.
 - Whatever that variable says, the handle never makes a column narrower than `--dt-histogram-width` plus the cell's padding.
   - So the histogram and the column name's button (with its marks) stay in view.
 - A narrow column shortens the name with `…`.
