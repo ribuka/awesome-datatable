@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import pairwise
-from typing import Literal
+from typing import Any, Literal
 
 import polars as pl
 
@@ -106,7 +106,7 @@ class TopValues:
     Attributes
     ----------
     values : tuple[TopValue, ...]
-        Up to ``TOP_VALUES`` values, the most frequent first (ties by value).
+        The most frequent values (``top_values``), up to the limit of the table.
     others : int
         Rows with a non-null value that is not listed.
     """
@@ -286,6 +286,29 @@ def _in_bounds(
     return edges.select(pl.all_horizontal(conditions).fill_null(False)).to_series().to_list()
 
 
+def top_values(pairs: Iterable[Mapping[str, Any]], limit: int) -> TopValues:
+    """Return the most frequent of the counted values of a column.
+
+    Parameters
+    ----------
+    pairs : Iterable[Mapping[str, Any]]
+        The collected list of ``value_counts``.
+    limit : int
+        Most values to list; must be positive.
+
+    Returns
+    -------
+    TopValues
+        Up to ``limit`` values, the most frequent first (ties by value), each
+        in the filter, and the rows of the values left out.
+    """
+    counts = sorted(counts_by_value(pairs).items(), key=lambda pair: (-pair[1], pair[0]))
+    return TopValues(
+        values=tuple(TopValue(value, count, True) for value, count in counts[:limit]),
+        others=sum(count for _, count in counts[limit:]),
+    )
+
+
 def count_histograms(
     frame: pl.DataFrame | pl.LazyFrame,
     config: TableConfig,
@@ -405,16 +428,9 @@ def count_column_histograms(
             edges=tuple(bins),
         )
     for index, name in enumerate(topped):
-        pairs = sorted(
-            counts_by_value(ranges[f"values{index}"]).items(),
-            key=lambda pair: (-pair[1], pair[0]),
-        )
-        if not pairs:
-            continue
-        histograms[name] = TopValues(
-            values=tuple(TopValue(value, count, True) for value, count in pairs[:TOP_VALUES]),
-            others=sum(count for _, count in pairs[TOP_VALUES:]),
-        )
+        top = top_values(ranges[f"values{index}"], TOP_VALUES)
+        if top.values:
+            histograms[name] = top
     return {name: histograms[name] for name in names if name in histograms}
 
 

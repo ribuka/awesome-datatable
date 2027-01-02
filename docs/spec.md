@@ -344,7 +344,7 @@ ribuka/ddviz の Viewer が、列の索引の上の「足した列だけ表示�
   - 理由：ヒストグラムの切り方と文字の書き方を一か所に保つ。今の表のシグネチャとテストは変わらない。`TableConfig` を作って `count_histograms` を呼ぶ形は、要らない `key`・`url` を作り物で埋めることになる。
   - `__all__` には足さない。今の表のテスト（`tests/test_histograms.py`・`tests/test_table_summary.py`）は変えず、`tests/test_column_histograms.py` が、名前の並びどおりの列だけを求めること、`count_histograms` と同じ結果になること、`collect` が 2 回であることを確かめる。
   - #30（今の表で、列メニューを開いたときに読み込む）はまだマージされていないので、この形で切り出した。#30 は `count_column_histograms` を使って作ってよい。
-- `reader` は、ヒストグラムを `count_column_histograms(lazy.select(name), [name], {name: dtype})` で、値ごとの件数を `counts.value_counts` と `counts.counts_by_value` で求める（多い順の並べ方は `count_histograms` の `TopValues` と同じ `(-count, value)`）。欠損値の数と値ごとの件数は 1 回の `collect` で求める。
+- `reader` は、ヒストグラムを `count_column_histograms(lazy.select(name), [name], {name: dtype})` で、値ごとの件数を `counts.value_counts` で求め、`histograms.top_values(pairs, MAX_VALUES)` で多い順（同じ件数なら値の順）に並べて切る。今の表の `count_column_histograms` も同じ関数を `TOP_VALUES` で呼ぶ（#128。違いは上限だけなので、並べ方と `others` の数え方を一か所に保つ）。欠損値の数と値ごとの件数は 1 回の `collect` で求める。
 
 **要求と応答（`messages.py`）**
 
@@ -632,7 +632,7 @@ ribuka/ddviz の Viewer で、列ごとのフィルタでは書けない行の�
     - 今の表の `_parse_bound(raw, column, key)` はこれを呼び、`ValueError` を今と同じ `invalid bound for {key!r}: {raw!r}` に包み直す。
     - 理由：大規模用の部品は境界を JSON の文字列で受ける（JS の数値は 2⁵³ を超える整数の精度を失う）ので、同じ読み方を `ColumnConfig` なしで使うため。
   - `histograms.count_column_histograms(frame, names, schema)`（2-5）：`count_histograms` の本体を移したもの。列名の並びを受ける。
-  - 変えずにそのまま使うもの（すでに `TableConfig` に依存しない）：`histograms.bin_kind`・`histograms.has_top_values`・`counts.value_counts`・`counts.counts_by_value`（2-5）、`bounds.bound_condition`（整数の範囲での比較）、`dtypes.py` の型の表（`INTEGER_BITS`・`integer_range`・`UNSIGNED_TYPES`・`SHORT_TYPE_NAMES`・`physical_type`）、`formatting.format_value`・`formatting.dtype_label`（読み出しの応答の値と型の名前）、`query.search_terms`。
+  - 変えずにそのまま使うもの（すでに `TableConfig` に依存しない）：`histograms.bin_kind`・`histograms.has_top_values`・`counts.value_counts`（2-5）・`histograms.top_values`（#128）、`bounds.bound_condition`（整数の範囲での比較）、`dtypes.py` の型の表（`INTEGER_BITS`・`integer_range`・`UNSIGNED_TYPES`・`SHORT_TYPE_NAMES`・`physical_type`）、`formatting.format_value`・`formatting.dtype_label`（読み出しの応答の値と型の名前）、`query.search_terms`。
 - 2-1 の切り出し方の決定（[auto]）：
   - `filter_condition` は別のモジュールでなく `query.py` の中に置く。理由：既存のテストが `awesome_datatable.query` から `filter_expression`・`search_columns`・`search_terms` を import しているので、別のモジュールへ移すとテストを変えるか、AGENTS.md が禁じる再 export が要る。
   - フィルタの状態に新しい dataclass を作らず、公開の `TableState` のフィルタのフィールドを使う。理由：意味が同じフィールドを二重に定義しないため。大規模用の部品は JSON から `TableState` を作り、並べ替えやページのフィールドは既定値のまま持つ。
