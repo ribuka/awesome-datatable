@@ -26,6 +26,7 @@ from awesome_datatable.histograms import (
     float_bins,
     integer_bins,
     mark_histograms,
+    top_values,
 )
 
 
@@ -242,6 +243,29 @@ def test_category_columns_show_their_top_values() -> None:
         ),
         others=2,
     )
+
+
+@pytest.mark.parametrize(
+    ("limit", "shown", "others"),
+    [
+        (2, ["b", "c"], 1),
+        (3, ["b", "c", "a"], 0),
+        (4, ["b", "c", "a"], 0),
+    ],
+)
+def test_top_values_are_cut_at_the_limit(limit: int, shown: list[str], others: int) -> None:
+    """The most frequent values come first, ties by value; the rows past the limit are summed."""
+    counts = {"a": 1, "c": 2, "b": 2}
+    pairs = [{"value": value, "n": count} for value, count in counts.items()]
+
+    assert top_values(pairs, limit) == TopValues(
+        values=tuple(TopValue(value, counts[value], True) for value in shown), others=others
+    )
+
+
+def test_top_values_of_no_value_are_empty() -> None:
+    """A column without a non-null value has no top value and no other rows."""
+    assert top_values([], 5) == TopValues(values=(), others=0)
 
 
 def test_checked_values_fade_the_others() -> None:

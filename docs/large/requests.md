@@ -84,8 +84,8 @@ reading (a file that cannot be read, and so on) are raised by `read`.
 
 `column_stats` counts a column's summary in a thread of its own (the
 histogram with `count_column_histograms` of `awesome_datatable`, the values
-with its `value_counts`), waits for it, and keeps it by column for the
-reader's life: a later request for the column returns it at once, and a
+with its `value_counts` and `top_values`), waits for it, and keeps it by
+column for the reader's life: a later request for the column returns it at once, and a
 request while the column is counted waits for that counting instead of
 starting another. A counting that fails raises in every request waiting for
 it and is forgotten, so the next request counts again.

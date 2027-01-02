@@ -20,17 +20,16 @@ from typing import Literal
 import polars as pl
 from polars.lazyframe.in_process import InProcessQuery
 
-from awesome_datatable.counts import counts_by_value, value_counts
+from awesome_datatable.counts import value_counts
 from awesome_datatable.formatting import dtype_label, format_value
 from awesome_datatable.histograms import (
     ColumnHistogram,
     Histogram,
-    TopValue,
-    TopValues,
     bin_kind,
     count_column_histograms,
     has_top_values,
     mark_histograms,
+    top_values,
 )
 from awesome_datatable.query import filter_condition
 from awesome_datatable.state import Bound, TableState, parse_bound
@@ -1347,10 +1346,9 @@ class LargeTableReader:
             The summary with ``seq`` 0: the histogram of a column that
             ``bin_kind`` cuts (``count_column_histograms``, as the htmx
             table counts it), the values of one that ``has_top_values``
-            (the most frequent first, ties by value, at most
-            ``MAX_VALUES``), and the missing values of every column; and the
-            histogram or values as the data table keeps them, for
-            ``mark_histograms`` (``None`` without either).
+            (``top_values``, at most ``MAX_VALUES``), and the missing values
+            of every column; and the histogram or values as the data table
+            keeps them, for ``mark_histograms`` (``None`` without either).
         """
         info = self._info.columns[column]
         name = info.name
@@ -1384,18 +1382,11 @@ class LargeTableReader:
         values = None
         others = 0
         if topped:
-            pairs = sorted(
-                counts_by_value(counted["values"]).items(),
-                key=lambda pair: (-pair[1], pair[0]),
-            )
+            kept = top_values(counted["values"], MAX_VALUES)
             values = tuple(
-                StatsValue(value, count, in_filter=True) for value, count in pairs[:MAX_VALUES]
+                StatsValue(item.value, item.count, in_filter=True) for item in kept.values
             )
-            others = sum(count for _, count in pairs[MAX_VALUES:])
-            kept = TopValues(
-                values=tuple(TopValue(item.value, item.count, in_filter=True) for item in values),
-                others=others,
-            )
+            others = kept.others
         summary = ColumnStatsResponse(
             seq=0,
             column=info,
